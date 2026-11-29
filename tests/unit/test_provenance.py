@@ -320,3 +320,23 @@ def test_comparable_vs_confounded_drift_attribution(tmp_path):
     confounded_case = monitor_suite(config, path, samples=2).tests[0]
     assert confounded_case.diagnosis == "prompt_changed"
     assert "request_envelope.tools differs from the accepted baseline." in confounded_case.evidence
+
+
+def test_unsupported_version_is_rejected_at_validation():
+    with pytest.raises(ValidationError):
+        RequestEnvelope.model_validate({"version": 2, "system": "You are a support agent."})
+
+    with pytest.raises(ValidationError):
+        RequestEnvelope(version=99)
+
+
+def test_legacy_envelope_without_version_field_defaults_to_v1():
+    legacy = RequestEnvelope.model_validate(
+        {
+            "system": "You are a support agent.",
+            "tools": [{"name": "lookup_order"}],
+            "retrieval_context": {"policy": "30 days"},
+        }
+    )
+    assert legacy.version == 1
+    assert envelope_hashes(legacy) is not None

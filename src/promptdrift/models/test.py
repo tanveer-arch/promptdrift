@@ -139,7 +139,7 @@ class RequestEnvelope(BaseModel):
     """Declared request context for provenance only; it is never sent to a provider."""
 
     model_config = ConfigDict(extra="forbid")
-    version: int = 1
+    version: Literal[1] = 1
     system: str | None = None
     tools: list[ToolSchema] = Field(default_factory=list)
     retrieval_context: dict[str, Any] = Field(default_factory=dict)
