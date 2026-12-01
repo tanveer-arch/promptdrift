@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from promptdrift.engine.provenance import fingerprint, with_response
@@ -11,7 +12,7 @@ from promptdrift.evaluators import evaluate_assertion
 from promptdrift.models import Config, RegressionReport, TestRun
 from promptdrift.models.result import EvaluationResult, ModelResponse
 from promptdrift.models.test import TestCase
-from promptdrift.providers import create_provider
+from promptdrift.providers import RequestBudget, create_provider
 from promptdrift.templates import render_prompt
 
 
@@ -75,6 +76,30 @@ def evaluation_status(evaluations: list[EvaluationResult]) -> str:
     return "WARN" if any(not item.passed for item in evaluations) else "PASS"
 
 
+def _execute_test(config: Config, provider, test: TestCase, prompt: str) -> TestRun:
+    response = provider.complete(
+        prompt,
+        temperature=config.defaults.temperature,
+        max_output_tokens=config.defaults.max_output_tokens,
+    )
+    evaluations = evaluate_response(test, response)
+    status = evaluation_status(evaluations)
+    return TestRun(
+        test_id=test.id,
+        provider=response.provider,
+        model=response.model,
+        input=prompt,
+        output=response.output,
+        latency_ms=response.latency_ms,
+        input_tokens=response.input_tokens,
+        output_tokens=response.output_tokens,
+        estimated_cost_usd=response.estimated_cost_usd,
+        provenance=with_response(fingerprint(config, test, prompt), response),
+        evaluations=evaluations,
+        status=status,
+    )
+
+
 def run_suite(config: Config, config_path: Path) -> RegressionReport:
     start = time.perf_counter()
     prepared = [
@@ -86,32 +111,28 @@ def run_suite(config: Config, config_path: Path) -> RegressionReport:
         raise ProviderBudgetExceededError(
             f"Planned requests ({len(prepared)}) exceed request budget ({request_budget})"
         )
-    provider = create_provider(config.provider)
-    runs: list[TestRun] = []
-    for test, prompt in prepared:
-        response = provider.complete(
-            prompt,
-            temperature=config.defaults.temperature,
-            max_output_tokens=config.defaults.max_output_tokens,
-        )
-        evaluations = evaluate_response(test, response)
-        status = evaluation_status(evaluations)
-        runs.append(
-            TestRun(
-                test_id=test.id,
-                provider=response.provider,
-                model=response.model,
-                input=prompt,
-                output=response.output,
-                latency_ms=response.latency_ms,
-                input_tokens=response.input_tokens,
-                output_tokens=response.output_tokens,
-                estimated_cost_usd=response.estimated_cost_usd,
-                provenance=with_response(fingerprint(config, test, prompt), response),
-                evaluations=evaluations,
-                status=status,
-            )
-        )
+    budget = RequestBudget(request_budget) if request_budget is not None else None
+    provider = (
+        create_provider(config.provider, budget=budget)
+        if budget is not None
+        else create_provider(config.provider)
+    )
+    concurrency = config.provider.resilience.concurrency
+    if concurrency <= 1 or len(prepared) <= 1:
+        runs = [_execute_test(config, provider, test, prompt) for test, prompt in prepared]
+    else:
+        max_workers = min(concurrency, len(prepared))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [
+                pool.submit(_execute_test, config, provider, test, prompt)
+                for test, prompt in prepared
+            ]
+            try:
+                runs = [future.result() for future in futures]
+            except Exception:
+                for future in futures:
+                    future.cancel()
+                raise
     return RegressionReport(
         provider=config.provider.type,
         model=config.provider.model,

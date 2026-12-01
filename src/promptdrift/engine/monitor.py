@@ -8,6 +8,7 @@ an application's code/retrieval/environment remained unchanged.
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from promptdrift.engine.baseline import calculate_wilson_interval, load_baseline
@@ -18,7 +19,8 @@ from promptdrift.errors import ConfigError, ProviderBudgetExceededError, Provide
 from promptdrift.models import BaselineTest, Config, TestCase
 from promptdrift.models.monitor import Diagnosis, MonitorCase, MonitorReport, SampleResult
 from promptdrift.models.provenance import Provenance
-from promptdrift.providers import create_provider
+from promptdrift.models.result import ModelResponse
+from promptdrift.providers import RequestBudget, create_provider
 from promptdrift.storage.snapshots import save_snapshot, snapshot_from_report
 from promptdrift.templates import render_prompt
 
@@ -159,6 +161,50 @@ def _diagnose(
     return "stable", "All probes passed and output hashes match the baseline.", evidence
 
 
+def _probe_sample(provider, prompt: str, active: Config) -> ModelResponse | None:
+    try:
+        return provider.complete(
+            prompt,
+            temperature=active.defaults.temperature,
+            max_output_tokens=active.defaults.max_output_tokens,
+        )
+    except ProviderBudgetExceededError:
+        raise
+    except ProviderError:
+        return None
+
+
+def _collect_monitor_responses(
+    prepared: list[tuple[TestCase, str, Provenance]],
+    samples: int,
+    provider,
+    active: Config,
+) -> list[list[ModelResponse | None]]:
+    planned_requests = len(prepared) * samples
+    concurrency = active.provider.resilience.concurrency
+    if concurrency <= 1 or planned_requests <= 1:
+        return [
+            [_probe_sample(provider, prompt, active) for _ in range(samples)]
+            for _, prompt, _ in prepared
+        ]
+
+    max_workers = min(concurrency, planned_requests)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures_by_test = [
+            [pool.submit(_probe_sample, provider, prompt, active) for _ in range(samples)]
+            for _, prompt, _ in prepared
+        ]
+        try:
+            return [
+                [future.result() for future in test_futures] for test_futures in futures_by_test
+            ]
+        except Exception:
+            for test_futures in futures_by_test:
+                for future in test_futures:
+                    future.cancel()
+            raise
+
+
 def monitor_suite(
     config: Config,
     config_path: Path,
@@ -184,9 +230,15 @@ def monitor_suite(
             f"Planned requests ({planned_requests}) exceed request budget ({request_budget})"
         )
 
-    provider = create_provider(active.provider)
+    budget = RequestBudget(request_budget) if request_budget is not None else None
+    provider = (
+        create_provider(active.provider, budget=budget)
+        if budget is not None
+        else create_provider(active.provider)
+    )
+    all_responses = _collect_monitor_responses(prepared, samples, provider, active)
     results = []
-    for test, prompt, provenance in prepared:
+    for (test, prompt, provenance), test_responses in zip(prepared, all_responses, strict=True):
         old = baseline.tests.get(test.id)
         failures = behavioral_failures = errors = changes = warnings = 0
         signals: set[str] = set()
@@ -195,14 +247,8 @@ def monitor_suite(
         observed_metrics: dict[str, float | int | None] = {}
         observed_provenance: Provenance | None = None
         samples_detail: list[SampleResult] = []
-        for sample_index in range(1, samples + 1):
-            try:
-                response = provider.complete(
-                    prompt,
-                    temperature=active.defaults.temperature,
-                    max_output_tokens=active.defaults.max_output_tokens,
-                )
-            except ProviderError:
+        for sample_index, response in enumerate(test_responses, start=1):
+            if response is None:
                 errors += 1
                 samples_detail.append(
                     SampleResult(
