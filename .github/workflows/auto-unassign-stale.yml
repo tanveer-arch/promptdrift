@@ -75,7 +75,8 @@ jobs:
                   e.source &&
                   e.source.type === 'issue' &&
                   e.source.issue &&
-                  e.source.issue.pull_request
+                  e.source.issue.pull_request &&
+                  e.source.issue.state === 'open'
               );
               if (linkedPrs.length > 0) continue;
 
