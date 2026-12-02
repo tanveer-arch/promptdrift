@@ -318,3 +318,106 @@ tests:
     assert baseline.tests["test-echo"].distribution is not None
     assert baseline.tests["test-echo"].distribution.samples == 3
     assert baseline.tests["test-echo"].distribution.pass_rates["contains"] == 1.0
+
+
+def _write_sample_test_config(tmp_path: Path) -> Path:
+    config_file = tmp_path / "promptdrift.yaml"
+    prompt_file = tmp_path / "prompt.txt"
+    prompt_file.write_text("Hello world")
+    config_file.write_text(
+        f"""version: 2
+provider:
+  type: mock
+  model: local-echo
+baseline:
+  path: baseline.json
+tests:
+  - id: test-echo
+    prompt: {prompt_file.name}
+    assertions:
+      - type: contains
+        value: ok
+""",
+        encoding="utf-8",
+    )
+    return config_file
+
+
+def _mock_sequence_provider(monkeypatch, outputs: list[str]) -> None:
+    from promptdrift.models.result import ModelResponse
+
+    remaining = list(outputs)
+
+    class SequenceProvider:
+        def complete(self, prompt: str, *, temperature: float, max_output_tokens: int):
+            text = remaining.pop(0)
+            return ModelResponse(
+                output=text,
+                latency_ms=5.0,
+                model="local-echo",
+                provider="mock",
+                estimated_cost_usd=0.0,
+            )
+
+    monkeypatch.setattr(
+        "promptdrift.engine.runner.create_provider", lambda _cfg: SequenceProvider()
+    )
+
+
+def test_baseline_samples_rejects_failure_after_first_sample(tmp_path: Path, monkeypatch):
+    """If sample 1 passes and sample 2 fails, baseline must fail without --accept-regressions."""
+    config_file = _write_sample_test_config(tmp_path)
+    _mock_sequence_provider(monkeypatch, ["ok", "bad"])
+
+    result = runner.invoke(
+        app,
+        ["baseline", "--config", str(config_file), "--samples", "2"],
+    )
+    assert result.exit_code == 2
+    assert not (tmp_path / "baseline.json").exists()
+
+
+def test_baseline_samples_rejects_failure_in_final_sample(tmp_path: Path, monkeypatch):
+    """If earlier samples pass and the final sample fails, baseline must fail."""
+    config_file = _write_sample_test_config(tmp_path)
+    _mock_sequence_provider(monkeypatch, ["ok", "ok", "bad"])
+
+    result = runner.invoke(
+        app,
+        ["baseline", "--config", str(config_file), "--samples", "3"],
+    )
+    assert result.exit_code == 2
+    assert not (tmp_path / "baseline.json").exists()
+
+
+def test_baseline_samples_rejects_multiple_failures_after_first_sample(tmp_path: Path, monkeypatch):
+    """Multiple failures after sample 1 must not be silently discarded."""
+    config_file = _write_sample_test_config(tmp_path)
+    _mock_sequence_provider(monkeypatch, ["ok", "bad", "bad"])
+
+    result = runner.invoke(
+        app,
+        ["baseline", "--config", str(config_file), "--samples", "3"],
+    )
+    assert result.exit_code == 2
+    assert not (tmp_path / "baseline.json").exists()
+
+
+def test_baseline_samples_allows_later_failure_with_accept_regressions(tmp_path: Path, monkeypatch):
+    """With --accept-regressions, later sample failures are recorded in distribution."""
+    config_file = _write_sample_test_config(tmp_path)
+    _mock_sequence_provider(monkeypatch, ["ok", "bad"])
+
+    result = runner.invoke(
+        app,
+        ["baseline", "--config", str(config_file), "--samples", "2", "--accept-regressions"],
+    )
+    assert result.exit_code == 0, result.output
+    baseline_path = tmp_path / "baseline.json"
+    assert baseline_path.exists()
+    baseline = Baseline.model_validate_json(baseline_path.read_text())
+    dist = baseline.tests["test-echo"].distribution
+    assert dist is not None
+    assert dist.samples == 2
+    assert dist.assertion_counts["contains"] == {"pass": 1, "fail": 1}
+    assert dist.pass_rates["contains"] == 0.5
