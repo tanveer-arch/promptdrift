@@ -198,7 +198,11 @@ def accept_from_snapshot(
         if case.status in ("FAIL", "ERROR"):
             failing_cases.append(test_id)
 
-    if not allow_stale and snapshot.provenance_hash != provenance_hash(current_provenance):
+    target_provenance = {tid: current_provenance[tid] for tid in target_ids}
+    if not allow_stale and snapshot.provenance_hash not in {
+        provenance_hash(current_provenance),
+        provenance_hash(target_provenance),
+    }:
         raise BaselineError(
             f"Reviewed snapshot '{run_id}' has stale provenance. "
             "Use --allow-stale only after reviewing the prompt, contract, and provider changes."
@@ -255,3 +259,115 @@ def accept_from_snapshot(
 
 
 accept_from_history = accept_from_snapshot
+
+
+def preview_bundle_compatibility(
+    config: Config,
+    config_path: Path,
+    bundle_path: Path,
+):
+    """Preview bundle compatibility offline without calling providers or modifying baselines."""
+    from promptdrift.engine.provenance import fingerprint
+    from promptdrift.engine.suite import resolve_suite
+    from promptdrift.models.snapshot import BundleCompatibilityReport
+    from promptdrift.storage.snapshots import (
+        configuration_hash,
+        provenance_hash,
+        snapshot_path,
+        validate_bundle_archive,
+    )
+    from promptdrift.templates import render_prompt
+
+    manifest, snapshot = validate_bundle_archive(bundle_path)
+    active, _ = resolve_suite(config, config_path)
+
+    active_test_ids = {t.id for t in active.tests}
+    bundle_case_ids = {c.test_id for c in snapshot.tests}
+
+    missing_in_suite = sorted(bundle_case_ids - active_test_ids)
+    missing_in_bundle = sorted(active_test_ids - bundle_case_ids)
+
+    config_match = manifest.configuration_hash == configuration_hash(active)
+    warnings: list[str] = []
+    if not config_match:
+        warnings.append(
+            "Bundle configuration_hash differs from local config; promotion will require --allow-stale."
+        )
+    if missing_in_suite:
+        warnings.append(
+            f"Bundle contains cases absent from active suite: {', '.join(missing_in_suite)}."
+        )
+    if missing_in_bundle:
+        warnings.append(
+            f"Active suite has cases missing from bundle: {', '.join(missing_in_bundle)} "
+            "(promote selectively with --scenario)."
+        )
+
+    current_provenance: dict[str, Provenance] = {
+        test.id: fingerprint(
+            active,
+            test,
+            render_prompt(active.resolve_path(config_path, test.prompt), test.variables),
+        )
+        for test in active.tests
+    }
+
+    provenance_mismatches: list[str] = []
+    failing_case_ids: list[str] = []
+    for case in snapshot.tests:
+        if case.status in ("FAIL", "ERROR"):
+            failing_case_ids.append(case.test_id)
+        if case.test_id in current_provenance and case.provenance is not None:
+            cur = current_provenance[case.test_id]
+            if (
+                case.provenance.input_hash != cur.input_hash
+                or case.provenance.configuration_hash != cur.configuration_hash
+                or case.provenance.contract_hash != cur.contract_hash
+                or case.provenance.provider_hash != cur.provider_hash
+                or case.provenance.envelope_hashes != cur.envelope_hashes
+            ):
+                provenance_mismatches.append(case.test_id)
+
+    overlapping_prov = {
+        tid: current_provenance[tid] for tid in sorted(bundle_case_ids & active_test_ids)
+    }
+    prov_match = (
+        not provenance_mismatches
+        and not missing_in_suite
+        and manifest.provenance_hash == provenance_hash(overlapping_prov)
+    )
+    if provenance_mismatches:
+        warnings.append(
+            f"Provenance mismatch for case(s): {', '.join(sorted(provenance_mismatches))}; "
+            "promotion will require --allow-stale."
+        )
+    elif not prov_match:
+        warnings.append(
+            "Bundle provenance_hash differs from local suite; promotion will require --allow-stale."
+        )
+
+    if failing_case_ids:
+        warnings.append(
+            f"Bundle contains failing case(s): {', '.join(sorted(failing_case_ids))}; "
+            "promotion will require --accept-regressions."
+        )
+
+    collision = snapshot_path(config_path, snapshot.run_id).exists()
+    if collision:
+        warnings.append(
+            f"Local snapshot '{snapshot.run_id}' already exists; import will require --force."
+        )
+
+    compatible = config_match and prov_match and not missing_in_bundle and not failing_case_ids
+    return BundleCompatibilityReport(
+        run_id=snapshot.run_id,
+        compatible=compatible,
+        configuration_match=config_match,
+        provenance_match=prov_match,
+        selected_case_ids=sorted(bundle_case_ids),
+        missing_in_suite=missing_in_suite,
+        missing_in_bundle=missing_in_bundle,
+        failing_case_ids=sorted(failing_case_ids),
+        run_id_collision=collision,
+        warnings=warnings,
+    )

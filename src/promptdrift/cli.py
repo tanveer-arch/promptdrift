@@ -936,6 +936,154 @@ def version() -> None:
     typer.echo(__version__)
 
 
+bundle_app = typer.Typer(
+    help="Export, inspect, and import portable reviewed-evidence bundles.",
+    no_args_is_help=True,
+)
+app.add_typer(bundle_app, name="bundle")
+
+
+@bundle_app.command("export")
+def bundle_export(
+    run_id: Annotated[str, typer.Option("--run-id", help="Snapshot run ID to export.")],
+    output: Annotated[Path, typer.Option("--output", "-o", help="Destination bundle .zip path.")],
+    config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
+        "promptdrift.yaml"
+    ),
+    scenario: Annotated[
+        list[str],
+        typer.Option("--scenario", "-s", help="Select specific case IDs to include in the bundle."),
+    ] = [],
+    force: Annotated[
+        bool, typer.Option("--force", help="Overwrite destination bundle if it exists.")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Export selected reviewed snapshot evidence into a portable bundle."""
+    try:
+        from promptdrift.config import load_config
+        from promptdrift.storage.snapshots import export_snapshot_bundle
+
+        _, config_path = load_config(config)
+        bundle_path, manifest = export_snapshot_bundle(
+            config_path,
+            run_id,
+            output,
+            scenario_ids=scenario if scenario else None,
+            force=force,
+        )
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "bundle": str(bundle_path),
+                        "manifest": manifest.model_dump(mode="json"),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            mark = "✓" if _is_unicode_supported(console) else "OK"
+            console.print(f"[green]{mark}[/] Exported evidence bundle: {bundle_path}")
+            console.print(f"  Run ID: {manifest.run_id}")
+            console.print(f"  Selected cases: {', '.join(manifest.selected_case_ids)}")
+            console.print(f"  Snapshot SHA-256: {manifest.snapshot_sha256}")
+            console.print(f"  [dim]{manifest.checksum_disclaimer}[/]")
+    except PromptDriftError as error:
+        _exit_error(error, verbose)
+
+
+@bundle_app.command("validate")
+def bundle_validate(
+    bundle_path: Annotated[Path, typer.Argument(help="Path to portable evidence bundle (.zip).")],
+    config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
+        "promptdrift.yaml"
+    ),
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Verify bundle integrity and preview compatibility offline without changing baselines."""
+    try:
+        from promptdrift.config import load_config
+        from promptdrift.engine.accept import preview_bundle_compatibility
+
+        loaded, config_path = load_config(config)
+        report = preview_bundle_compatibility(loaded, config_path, bundle_path)
+        if json_output:
+            typer.echo(report.model_dump_json(indent=2))
+        else:
+            mark = (
+                ("✓" if _is_unicode_supported(console) else "OK")
+                if report.compatible
+                else ("✗" if _is_unicode_supported(console) else "X")
+            )
+            color = "green" if report.compatible else "yellow"
+            console.print(
+                f"[{color}]{mark}[/] Bundle {report.run_id}: "
+                f"{'compatible' if report.compatible else 'requires review'}"
+            )
+            console.print(f"  Selected cases: {', '.join(report.selected_case_ids)}")
+            console.print(f"  Configuration match: {report.configuration_match}")
+            console.print(f"  Provenance match: {report.provenance_match}")
+            if report.run_id_collision:
+                console.print("  [yellow]Run ID collision: local snapshot already exists.[/]")
+            for warning in report.warnings:
+                console.print(f"  [yellow]Warning:[/] {warning}")
+            console.print(f"  [dim]{report.checksum_disclaimer}[/]")
+    except PromptDriftError as error:
+        _exit_error(error, verbose)
+
+
+@bundle_app.command("import")
+def bundle_import(
+    bundle_path: Annotated[Path, typer.Argument(help="Path to portable evidence bundle (.zip).")],
+    config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
+        "promptdrift.yaml"
+    ),
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite existing local snapshot with the same run ID."),
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Validate and import a portable evidence bundle into local snapshots without promoting."""
+    try:
+        from promptdrift.config import load_config
+        from promptdrift.storage.snapshots import import_snapshot_bundle
+
+        _, config_path = load_config(config)
+        saved_path, manifest, _ = import_snapshot_bundle(
+            bundle_path,
+            config_path,
+            force=force,
+        )
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "snapshot": str(saved_path),
+                        "run_id": manifest.run_id,
+                        "selected_case_ids": manifest.selected_case_ids,
+                        "checksum_disclaimer": manifest.checksum_disclaimer,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            mark = "✓" if _is_unicode_supported(console) else "OK"
+            console.print(
+                f"[green]{mark}[/] Imported reviewed snapshot '{manifest.run_id}': {saved_path}"
+            )
+            console.print(f"  [dim]{manifest.checksum_disclaimer}[/]")
+            console.print(
+                f"  Promote explicitly with: [bold]promptdrift accept --run-id {manifest.run_id}[/bold]"
+            )
+    except PromptDriftError as error:
+        _exit_error(error, verbose)
+
+
 def main() -> None:
     try:
         app()
