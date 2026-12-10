@@ -628,6 +628,7 @@ def baseline(
             primary_report,
             force=force,
             runs_by_test=runs_by_test if samples > 1 else None,
+            tests_by_id={t.id: t for t in loaded.tests} if samples > 1 else None,
         )
         if json_output:
             typer.echo(

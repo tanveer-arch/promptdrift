@@ -4,13 +4,59 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from promptdrift.engine.baseline import baseline_from_report
+from promptdrift.engine.baseline import (
+    baseline_from_report,
+    resolve_calibrated_probe_stats,
+    validate_distribution_integrity,
+)
 from promptdrift.errors import BaselineError, PromptDriftError
 from promptdrift.impact import ImpactRadiusReport
 from promptdrift.models import Config
-from promptdrift.models.baseline import Baseline, BaselineTest
+from promptdrift.models.baseline import Baseline, BaselineDistribution, BaselineTest
 from promptdrift.models.provenance import Provenance
 from promptdrift.models.result import RegressionReport
+
+
+def _provenance_compatible(before: Provenance | None, after: Provenance | None) -> bool:
+    if before is None and after is None:
+        return True
+    if before is None or after is None:
+        return False
+    return (
+        before.input_hash == after.input_hash
+        and before.configuration_hash == after.configuration_hash
+        and before.provider_hash == after.provider_hash
+        and before.contract_hash == after.contract_hash
+        and before.engine_version == after.engine_version
+        and before.envelope_hashes == after.envelope_hashes
+    )
+
+
+def _preserved_distribution(
+    existing: BaselineTest | None,
+    *,
+    output_hash: str,
+    status: str,
+    assertions: dict[str, bool],
+    provenance: Provenance | None,
+) -> BaselineDistribution | None:
+    """Return existing.distribution if it is valid and still compatible with the accepted case."""
+    if existing is None or existing.distribution is None:
+        return None
+    dist = existing.distribution
+    if validate_distribution_integrity(dist) is not None:
+        return None
+    if dist.behavioral_passes is None:
+        _, _, legacy_issue = resolve_calibrated_probe_stats(dist)
+        if legacy_issue is not None:
+            return None
+    if existing.status != status or existing.assertions != assertions:
+        return None
+    if not _provenance_compatible(existing.provenance, provenance):
+        return None
+    if output_hash != existing.output_hash and output_hash not in dist.output_hashes:
+        return None
+    return dist
 
 
 def selective_accept(
@@ -75,7 +121,17 @@ def selective_accept(
             if not accept_changed and (scenario_ids is None or test_id not in scenario_ids):
                 continue
 
-        # If we made it here, we accept the new test
+        # If we made it here, we accept the new test, preserving compatible calibration data
+        existing_test = current_baseline.tests.get(test_id)
+        preserved = _preserved_distribution(
+            existing_test,
+            output_hash=new_test.output_hash,
+            status=new_test.status,
+            assertions=new_test.assertions,
+            provenance=new_test.provenance,
+        )
+        if preserved is not None:
+            new_test = new_test.model_copy(update={"distribution": preserved})
         merged_tests[test_id] = new_test
 
     if errors:
@@ -223,6 +279,14 @@ def accept_from_snapshot(
             if case.status == "PASS"
             else ("FAIL" if case.status in ("FAIL", "ERROR") else case.status)
         )
+        existing_test = merged_tests.get(test_id)
+        preserved = _preserved_distribution(
+            existing_test,
+            output_hash=case.output_hash,  # type: ignore[arg-type]
+            status=status,
+            assertions=case.assertions,
+            provenance=case.provenance,
+        )
         merged_tests[test_id] = BaselineTest(
             output_hash=case.output_hash,  # type: ignore[arg-type]
             provenance=case.provenance,
@@ -231,6 +295,7 @@ def accept_from_snapshot(
             metrics=case.metrics,
             evaluator_scores={},
             metadata={"promoted_from_run_id": run_id},
+            distribution=preserved,
         )
 
     git_sha = GitContext().get_head_sha()
