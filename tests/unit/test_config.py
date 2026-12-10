@@ -190,3 +190,39 @@ class TestStorageConfig:
         )
         with pytest.raises(ConfigError, match="extra_field"):
             load_config(path)
+
+
+class TestAffixAssertionsConfig:
+    def test_loads_starts_with_and_ends_with_from_yaml(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            "tests:\n  - id: greeting\n    prompt: p.txt\n    assertions:\n"
+            "      - {type: starts_with, value: 'Hello, '}\n"
+            "      - {type: ends_with, value: 123, severity: warn, name: suffix_code}\n"
+        )
+        config, _ = load_config(path)
+        assertions = config.tests[0].assertions
+        assert [a.type for a in assertions] == ["starts_with", "ends_with"]
+        assert assertions[0].value == "Hello, "
+        assert assertions[1].value == 123
+        assert assertions[1].severity == "warn"
+        assert assertions[1].label == "suffix_code"
+
+    @pytest.mark.parametrize(
+        "yaml_assertion",
+        [
+            "{type: starts_with}",
+            "{type: starts_with, value: null}",
+            "{type: ends_with, value: [a, b]}",
+            "{type: starts_with, value: Yes}",
+        ],
+    )
+    def test_rejects_invalid_affix_assertion_yaml(self, tmp_path, yaml_assertion):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            f"tests:\n  - id: a\n    prompt: a.txt\n    assertions:\n      - {yaml_assertion}\n"
+        )
+        with pytest.raises(ConfigError):
+            load_config(path)
