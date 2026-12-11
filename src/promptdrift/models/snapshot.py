@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,19 +54,6 @@ class RedactionPolicy(BaseModel):
     excludes_raw_outputs: Literal[True] = True
     excludes_env_files: Literal[True] = True
     excludes_provider_credentials: Literal[True] = True
-    excluded_patterns: list[str] = Field(
-        default_factory=lambda: [
-            ".env",
-            ".env.*",
-            "*.pem",
-            "*.key",
-            "OPENAI_API_KEY",
-            "GEMINI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "Authorization",
-            "api_key",
-        ]
-    )
 
 
 class BundleManifest(BaseModel):
@@ -106,5 +93,4 @@ class BundleCompatibilityReport(BaseModel):
     failing_case_ids: list[str] = Field(default_factory=list)
     run_id_collision: bool = False
     warnings: list[str] = Field(default_factory=list)
-    extra_details: dict[str, Any] = Field(default_factory=dict)
     checksum_disclaimer: str = CHECKSUM_DISCLAIMER

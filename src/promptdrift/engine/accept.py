@@ -358,7 +358,13 @@ def preview_bundle_compatibility(
             f"Local snapshot '{snapshot.run_id}' already exists; import will require --force."
         )
 
-    compatible = config_match and prov_match and not missing_in_bundle and not failing_case_ids
+    compatible = (
+        config_match
+        and prov_match
+        and not missing_in_suite
+        and not failing_case_ids
+        and not collision
+    )
     return BundleCompatibilityReport(
         run_id=snapshot.run_id,
         compatible=compatible,

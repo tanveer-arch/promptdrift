@@ -1031,6 +1031,8 @@ def bundle_validate(
             for warning in report.warnings:
                 console.print(f"  [yellow]Warning:[/] {warning}")
             console.print(f"  [dim]{report.checksum_disclaimer}[/]")
+        if not report.compatible:
+            raise typer.Exit(code=1)
     except PromptDriftError as error:
         _exit_error(error, verbose)
 

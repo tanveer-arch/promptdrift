@@ -16,7 +16,7 @@ from promptdrift.engine.baseline import load_baseline
 from promptdrift.engine.provenance import fingerprint
 from promptdrift.engine.suite import resolve_suite
 from promptdrift.errors import PromptDriftError
-from promptdrift.models import Config, ObservationSnapshot
+from promptdrift.models import Config
 from promptdrift.models.monitor import MonitorCase, MonitorReport
 from promptdrift.models.snapshot import CHECKSUM_DISCLAIMER
 from promptdrift.storage.snapshots import (
@@ -156,19 +156,14 @@ def test_export_bundle_manifest_redaction_and_disclaimer(project_with_snapshot, 
 
 
 def test_export_refuses_credential_leak(project_with_snapshot, tmp_path: Path):
-    _, config_file, _ = project_with_snapshot
-    # Craft a snapshot containing a credential-shaped string in run_id/model to test guard.
-    bad_snapshot = ObservationSnapshot(
-        run_id="bad-cred-run",
-        generated_at="2026-01-01T00:00:00Z",
-        source="monitor",
-        provider="openai",
-        model="sk-" + "A" * 30,
-        configuration_hash="cfg",
-        provenance_hash="prov",
-        complete=True,
-        expected_case_ids=["greeting"],
-        tests=[],
+    _, config_file, snapshot = project_with_snapshot
+    # Craft a snapshot containing a credential-shaped string in model to test guard.
+    bad_snapshot = snapshot.model_copy(
+        update={
+            "run_id": "bad-cred-run",
+            "provider": "openai",
+            "model": "sk-" + "A" * 30,
+        }
     )
     # Write directly to test export guard
     save_snapshot(bad_snapshot, config_file)
@@ -368,7 +363,7 @@ def test_cli_bundle_export_validate_import_and_subset_promotion(
     assert val_payload["selected_case_ids"] == ["greeting"]
     assert val_payload["missing_in_bundle"] == ["farewell"]
     assert val_payload["provenance_match"] is True
-    assert val_payload["compatible"] is False
+    assert val_payload["compatible"] is True
     assert not (target_dir / "promptdrift.baseline.json").exists()
 
     # Import into checkout2
@@ -378,6 +373,16 @@ def test_cli_bundle_export_validate_import_and_subset_promotion(
     )
     assert res_imp.exit_code == 0, res_imp.output
     assert not (target_dir / "promptdrift.baseline.json").exists()
+
+    # Re-validating now detects run-ID collision and exits non-zero (1) for CI
+    res_val_collision = runner.invoke(
+        app,
+        ["bundle", "validate", str(bundle_out), "-c", str(target_config), "--json"],
+    )
+    assert res_val_collision.exit_code == 1
+    collision_payload = json.loads(res_val_collision.output)
+    assert collision_payload["run_id_collision"] is True
+    assert collision_payload["compatible"] is False
 
     # Explicit selective promotion via accept --run-id --scenario greeting
     res_acc = runner.invoke(
@@ -396,3 +401,85 @@ def test_cli_bundle_export_validate_import_and_subset_promotion(
     assert res_acc.exit_code == 0, res_acc.output
     baseline = load_baseline(target_dir / "promptdrift.baseline.json")
     assert list(baseline.tests.keys()) == ["greeting"]
+
+
+def test_validate_rejects_duplicate_case_ids_and_empty_bundle(
+    project_with_snapshot, tmp_path: Path
+):
+    _, config_file, snapshot = project_with_snapshot
+    bundle_out = tmp_path / "evidence.zip"
+    export_snapshot_bundle(config_file, snapshot.run_id, bundle_out)
+
+    with zipfile.ZipFile(bundle_out, "r") as src:
+        orig_manifest = json.loads(src.read("manifest.json").decode("utf-8"))
+        orig_snap = json.loads(src.read("snapshot.json").decode("utf-8"))
+
+    # 1. Duplicate test_id in snapshot.tests (and matching selected/expected lists)
+    dup_snap = json.loads(json.dumps(orig_snap))
+    dup_snap["tests"] = [dup_snap["tests"][0], dup_snap["tests"][0]]
+    dup_snap["expected_case_ids"] = ["greeting", "greeting"]
+    dup_snap_bytes = json.dumps(dup_snap).encode("utf-8")
+    dup_manifest = json.loads(json.dumps(orig_manifest))
+    dup_manifest["selected_case_ids"] = ["greeting", "greeting"]
+    dup_manifest["snapshot_sha256"] = hashlib.sha256(dup_snap_bytes).hexdigest()
+
+    dup_bundle = tmp_path / "dup.zip"
+    with zipfile.ZipFile(dup_bundle, "w") as dst:
+        dst.writestr("manifest.json", json.dumps(dup_manifest))
+        dst.writestr("snapshot.json", dup_snap_bytes)
+
+    with pytest.raises(PromptDriftError, match="duplicate"):
+        validate_bundle_archive(dup_bundle)
+
+    # 2. Empty bundle (no cases)
+    empty_snap = json.loads(json.dumps(orig_snap))
+    empty_snap["tests"] = []
+    empty_snap["expected_case_ids"] = []
+    empty_snap_bytes = json.dumps(empty_snap).encode("utf-8")
+    empty_manifest = json.loads(json.dumps(orig_manifest))
+    empty_manifest["selected_case_ids"] = []
+    empty_manifest["snapshot_sha256"] = hashlib.sha256(empty_snap_bytes).hexdigest()
+
+    empty_bundle = tmp_path / "empty.zip"
+    with zipfile.ZipFile(empty_bundle, "w") as dst:
+        dst.writestr("manifest.json", json.dumps(empty_manifest))
+        dst.writestr("snapshot.json", empty_snap_bytes)
+
+    with pytest.raises(PromptDriftError, match="no test cases"):
+        validate_bundle_archive(empty_bundle)
+
+
+def test_validate_handles_encrypted_and_unsupported_compression_zips(tmp_path: Path):
+    # Set the general purpose encryption bit (0x1) in the zip local & central headers.
+    enc_bundle = tmp_path / "encrypted.zip"
+    with zipfile.ZipFile(enc_bundle, "w") as dst:
+        dst.writestr("manifest.json", b"{}")
+        dst.writestr("snapshot.json", b"{}")
+    raw = bytearray(enc_bundle.read_bytes())
+    # Local file header signature PK\x03\x04 -> flag_bits at offset +6 (2 bytes LE)
+    local_idx = raw.index(b"PK\x03\x04")
+    raw[local_idx + 6] |= 0x01
+    # Central directory header signature PK\x01\x02 -> flag_bits at offset +8 (2 bytes LE)
+    cd_idx = raw.index(b"PK\x01\x02")
+    raw[cd_idx + 8] |= 0x01
+    enc_bundle.write_bytes(bytes(raw))
+
+    with pytest.raises(PromptDriftError, match="Encrypted entries are not supported"):
+        validate_bundle_archive(enc_bundle)
+
+    # Unsupported compression method (99)
+    bad_comp = tmp_path / "bad_comp.zip"
+    with zipfile.ZipFile(bad_comp, "w") as dst:
+        dst.writestr("manifest.json", b"{}")
+        dst.writestr("snapshot.json", b"{}")
+    # Patch compress_type inside central/local headers via monkeypatch on ZipFile.open
+    real_open = zipfile.ZipFile.open
+
+    def raising_open(self, name, mode="r", *args, **kwargs):
+        raise NotImplementedError("That compression method is not supported")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(zipfile.ZipFile, "open", raising_open)
+        with pytest.raises(PromptDriftError, match="not a valid supported zip archive"):
+            validate_bundle_archive(bad_comp)
+    assert real_open is not None

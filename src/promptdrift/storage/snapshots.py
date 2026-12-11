@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import zipfile
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,16 @@ def export_snapshot_bundle(
             f"Reviewed snapshot '{run_id}' is partial and cannot be exported as a bundle."
         )
 
+    if not snapshot.tests:
+        raise PromptDriftError(
+            f"Reviewed snapshot '{run_id}' contains no test cases and cannot be exported."
+        )
+    raw_ids = [case.test_id for case in snapshot.tests]
+    if len(raw_ids) != len(set(raw_ids)):
+        raise PromptDriftError(
+            f"Reviewed snapshot '{run_id}' contains duplicate case IDs and cannot be exported."
+        )
+
     if scenario_ids:
         cases_by_id = {case.test_id: case for case in snapshot.tests}
         missing = sorted(set(scenario_ids) - set(cases_by_id.keys()))
@@ -252,9 +263,9 @@ def export_snapshot_bundle(
     manifest_json = manifest.model_dump_json(indent=2) + "\n"
     _ensure_no_credential_leaks(manifest_json)
 
-    resolved_output.parent.mkdir(parents=True, exist_ok=True)
     temporary = resolved_output.with_name(f".{resolved_output.name}.tmp")
     try:
+        resolved_output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="wb",
             dir=resolved_output.parent,
@@ -308,6 +319,10 @@ def validate_bundle_archive(
                 total_read = 0
                 for info in infos:
                     _validate_zip_entry(info)
+                    if info.flag_bits & 0x1:
+                        raise PromptDriftError(
+                            f"Encrypted entries are not supported in evidence bundles: {info.filename!r}"
+                        )
                     if info.filename in seen:
                         raise PromptDriftError(
                             f"Duplicate entry in evidence bundle: {info.filename!r}"
@@ -327,9 +342,16 @@ def validate_bundle_archive(
                             f"Evidence bundle uncompressed size exceeds limit ({max_uncompressed_bytes} bytes)."
                         )
                     (stage_root / info.filename).write_bytes(raw)
-        except zipfile.BadZipFile as exc:
+        except (
+            zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            zlib.error,
+            RuntimeError,
+            NotImplementedError,
+            EOFError,
+        ) as exc:
             raise PromptDriftError(
-                f"Evidence bundle '{resolved.name}' is not a valid zip archive."
+                f"Evidence bundle '{resolved.name}' is not a valid supported zip archive."
             ) from exc
         except OSError as exc:
             raise PromptDriftError(f"Unable to read evidence bundle '{resolved.name}'.") from exc
@@ -390,7 +412,24 @@ def validate_bundle_archive(
     if not snapshot.complete:
         raise PromptDriftError("Evidence bundle snapshot is incomplete and cannot be imported.")
 
-    snapshot_case_ids = sorted(case.test_id for case in snapshot.tests)
+    if not manifest.selected_case_ids or not snapshot.tests:
+        raise PromptDriftError("Evidence bundle contains no test cases.")
+
+    if len(manifest.selected_case_ids) != len(set(manifest.selected_case_ids)):
+        raise PromptDriftError(
+            "Bundle cross-reference error: duplicate IDs in manifest selected_case_ids."
+        )
+    if len(snapshot.expected_case_ids) != len(set(snapshot.expected_case_ids)):
+        raise PromptDriftError(
+            "Bundle cross-reference error: duplicate IDs in snapshot expected_case_ids."
+        )
+    raw_snapshot_case_ids = [case.test_id for case in snapshot.tests]
+    if len(raw_snapshot_case_ids) != len(set(raw_snapshot_case_ids)):
+        raise PromptDriftError(
+            "Bundle cross-reference error: duplicate test_id entries in snapshot cases."
+        )
+
+    snapshot_case_ids = sorted(raw_snapshot_case_ids)
     if sorted(manifest.selected_case_ids) != snapshot_case_ids:
         raise PromptDriftError(
             "Bundle cross-reference error: selected_case_ids do not match snapshot cases."
