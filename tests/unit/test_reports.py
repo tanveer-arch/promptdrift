@@ -2,9 +2,35 @@
 
 from xml.etree import ElementTree as ET
 
+from rich.console import Console
+
 from promptdrift.models import RegressionReport, TestRun
 from promptdrift.models.result import EvaluationResult
 from promptdrift.reports.junit import write_junit_xml
+from promptdrift.reports.terminal import print_report
+
+
+def render_report(report):
+    console = Console(record=True, width=100)
+    print_report(report, console)
+    return console.export_text()
+
+
+def make_failure(
+    assertion="contains",
+    expected="hello",
+    actual="goodbye",
+    reason="Required text missing",
+    severity="fail",
+):
+    return EvaluationResult(
+        passed=False,
+        assertion=assertion,
+        expected=expected,
+        actual=actual,
+        reason=reason,
+        severity=severity,
+    )
 
 
 def make_report(tests, duration_ms=456):
@@ -261,3 +287,163 @@ class TestJUnitReport:
         )
 
         assert "\x01" not in path.read_text(encoding="utf-8")
+
+
+class TestTerminalFailureDiff:
+    def test_failing_exact_match_shows_expected_and_actual(self):
+        report = make_report(
+            [
+                make_test_run(
+                    "failing_test",
+                    status="FAIL",
+                    evaluations=[
+                        make_failure(
+                            assertion="exact_match",
+                            expected="hello world",
+                            actual="hello there",
+                            reason="Output did not match exactly",
+                        )
+                    ],
+                )
+            ]
+        )
+
+        text = render_report(report)
+
+        # Summary table stays compact and clear.
+        assert "failing_test" in text
+        assert "FAIL" in text
+        assert "Output did not match exactly" in text
+        # Failure detail block below the table.
+        assert "Assertion: exact_match" in text
+        assert "Expected:" in text
+        assert "hello world" in text
+        assert "Actual:" in text
+        assert "hello there" in text
+
+    def test_failing_multiline_contains_shows_unified_diff(self):
+        report = make_report(
+            [
+                make_test_run(
+                    "multiline_test",
+                    status="FAIL",
+                    evaluations=[
+                        make_failure(
+                            assertion="contains",
+                            expected="hello\nworld\nfoo",
+                            actual="hello\nthere\nfoo",
+                            reason="Required text missing",
+                        )
+                    ],
+                )
+            ]
+        )
+
+        text = render_report(report)
+
+        assert "Expected:" in text
+        assert "Actual:" in text
+        assert "--- expected" in text
+        assert "+++ actual" in text
+        assert "-world" in text
+        assert "+there" in text
+
+    def test_passing_run_shows_only_summary_table(self):
+        report = make_report([make_test_run("passing_test", status="PASS")])
+
+        text = render_report(report)
+
+        assert "passing_test" in text
+        assert "All assertions passed" in text
+        assert "1 passed - 0 warnings - 0 failed" in text
+        assert "Expected:" not in text
+        assert "Actual:" not in text
+        assert "Assertion:" not in text
+
+    def test_long_multiline_values_are_truncated(self):
+        expected = "\n".join(f"expected line {i}" for i in range(100))
+        actual = "\n".join(f"actual line {i}" for i in range(100))
+        report = make_report(
+            [
+                make_test_run(
+                    "long_test",
+                    status="FAIL",
+                    evaluations=[
+                        make_failure(
+                            assertion="contains",
+                            expected=expected,
+                            actual=actual,
+                            reason="Long output mismatch",
+                        )
+                    ],
+                )
+            ]
+        )
+
+        text = render_report(report)
+
+        assert "truncated" in text
+        assert "expected line 99" not in text
+        assert "actual line 99" not in text
+        # The start of the values is still shown.
+        assert "expected line 0" in text
+        assert "actual line 0" in text
+
+    def test_warning_only_failure_gets_no_detail_block(self):
+        report = make_report(
+            [
+                make_test_run(
+                    "warning_test",
+                    status="WARN",
+                    evaluations=[
+                        make_failure(
+                            assertion="contains",
+                            expected="optional phrase",
+                            actual="different output",
+                            reason="Optional phrase was not found",
+                            severity="warn",
+                        )
+                    ],
+                )
+            ]
+        )
+
+        text = render_report(report)
+
+        assert "warning_test" in text
+        assert "WARN" in text
+        assert "Expected:" not in text
+        assert "Actual:" not in text
+
+    def test_multiple_failed_assertions_all_get_detail_blocks(self):
+        report = make_report(
+            [
+                make_test_run(
+                    "multiple_failures",
+                    status="FAIL",
+                    evaluations=[
+                        make_failure(
+                            assertion="contains",
+                            expected="hello",
+                            actual="goodbye",
+                            reason="Missing greeting",
+                        ),
+                        make_failure(
+                            assertion="exact_match",
+                            expected="success",
+                            actual="error",
+                            reason="Unexpected result",
+                        ),
+                    ],
+                )
+            ]
+        )
+
+        text = render_report(report)
+
+        assert "Assertion: contains" in text
+        assert "Assertion: exact_match" in text
+        assert "Missing greeting" in text
+        assert "Unexpected result" in text
+        assert "hello" in text
+        assert "success" in text

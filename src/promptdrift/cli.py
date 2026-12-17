@@ -30,6 +30,7 @@ from .errors import (
     TemplateError,
 )
 from .git import GitContext
+from .models import TestRun
 from .reports import (
     print_impact_report,
     print_report,
@@ -407,7 +408,8 @@ def accept(
         bool, typer.Option("--changed", help="Accept all CHANGED_BUT_VALID scenarios.")
     ] = False,
     accept_regressions: Annotated[
-        bool, typer.Option("--accept-regressions", help="Accept REGRESSED scenarios.")
+        bool,
+        typer.Option("--accept-regressions", help="Allow failing scenarios, including new ones."),
     ] = False,
     allow_stale: Annotated[
         bool,
@@ -572,6 +574,16 @@ def baseline(
     config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
         "promptdrift.yaml"
     ),
+    samples: Annotated[
+        int,
+        typer.Option(
+            "--samples",
+            "-s",
+            help="Number of calibration samples to estimate empirical reference distribution.",
+            min=1,
+            max=20,
+        ),
+    ] = 1,
     force: Annotated[bool, typer.Option(help="Replace an existing baseline.")] = False,
     accept_regressions: Annotated[
         bool, typer.Option("--accept-regressions", help="Explicitly allow a failing baseline.")
@@ -588,21 +600,55 @@ def baseline(
     except PromptDriftError as error:
         _exit_error(error, verbose)
         return
-    result = _run(config, with_baseline=False, verbose=verbose)
-    if not result:
-        return
-    loaded, config_path, report = result
+
+    runs_by_test: dict[str, list[TestRun]] = {}
+    primary_report = None
+    target_path = None
+
+    for _ in range(samples):
+        result = _run(config, with_baseline=False, verbose=verbose)
+        if not result:
+            return
+        loaded, config_path, report = result
+        if primary_report is None:
+            primary_report = report
+            target_path = loaded.resolve_path(config_path, loaded.baseline.path)
+        for run in report.tests:
+            runs_by_test.setdefault(run.test_id, []).append(run)
+
     try:
-        if report.counts["FAIL"] and not accept_regressions:
+        assert primary_report is not None
+        assert target_path is not None
+        has_failures = any(run.status == "FAIL" for runs in runs_by_test.values() for run in runs)
+        if has_failures and not accept_regressions:
             raise BaselineError(
                 "Refusing a failing baseline. Review failures or use --accept-regressions explicitly."
             )
-        path = loaded.resolve_path(config_path, loaded.baseline.path)
-        write_baseline(path, report, force=force)
+        write_baseline(
+            target_path,
+            primary_report,
+            force=force,
+            runs_by_test=runs_by_test if samples > 1 else None,
+            tests_by_id={t.id: t for t in loaded.tests} if samples > 1 else None,
+        )
         if json_output:
-            typer.echo(json.dumps({"baseline": str(path), "status": "created"}, indent=2))
+            typer.echo(
+                json.dumps(
+                    {
+                        "baseline": str(target_path),
+                        "status": "created",
+                        "samples": samples,
+                    },
+                    indent=2,
+                )
+            )
         else:
-            console.print(f"[green]Baseline written:[/] {path}")
+            if samples > 1:
+                console.print(
+                    f"[green]Calibrated baseline written ({samples} samples):[/] {target_path}"
+                )
+            else:
+                console.print(f"[green]Baseline written:[/] {target_path}")
     except PromptDriftError as error:
         _exit_error(error, verbose)
 
@@ -715,17 +761,30 @@ def doctor(
             ]
         )
         for test_case in loaded.tests:
-            from .templates import render_prompt
+            from .templates import render_prompt, render_prompt_text
 
+            prompt_label = (
+                test_case.prompt
+                if test_case.prompt is not None
+                else f"inline: {test_case.prompt_text}"
+            )
             try:
-                render_prompt(
-                    loaded.resolve_path(config_path, test_case.prompt), test_case.variables
-                )
+                if test_case.prompt_text is not None:
+                    render_prompt_text(test_case.prompt_text, test_case.variables)
+                else:
+                    assert test_case.prompt is not None
+                    render_prompt(
+                        loaded.resolve_path(config_path, test_case.prompt), test_case.variables
+                    )
                 renderable = True
             except (TemplateError, OSError):
                 renderable = False
-            checks.append({"name": f"Prompt renders: {test_case.prompt}", "passed": renderable})
-        key_env_defaults = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+            checks.append({"name": f"Prompt renders: {prompt_label}", "passed": renderable})
+        key_env_defaults = {
+            "openai": "OPENAI_API_KEY",
+            "anthropic": "ANTHROPIC_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+        }
         if loaded.provider.type in key_env_defaults:
             env = loaded.provider.api_key_env or key_env_defaults[loaded.provider.type]
             checks.append({"name": f"{env} found", "passed": bool(os.environ.get(env))})

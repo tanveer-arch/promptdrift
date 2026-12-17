@@ -472,3 +472,189 @@ class TestAcceptFromHistory:
         )
         assert result.exit_code != 0
         assert "mismatched" in result.output and "provenance" in result.output
+
+    def test_accept_run_id_preserves_calibration_distribution_for_unchanged_cases(
+        self, test_project
+    ):
+        from promptdrift.models.baseline import BaselineDistribution
+
+        config, config_file = test_project
+        run_id = "preserve-dist-run"
+        report = _create_sample_monitor_report(
+            run_id=run_id, config=config, config_path=config_file
+        )
+        # greeting changes output; farewell remains identical to baseline
+        report.tests[0] = report.tests[0].model_copy(
+            update={"output_hash": hashlib.sha256(b"Hello, updated!").hexdigest()}
+        )
+        _save_reviewed_report(report, config, config_file)
+
+        dist_greeting = BaselineDistribution(
+            samples=6,
+            pass_rates={"contains": 1.0},
+            assertion_counts={"contains": {"pass": 6, "fail": 0}},
+            behavioral_passes=6,
+            behavioral_samples=6,
+            output_hashes=[hashlib.sha256(b"Hello, World!").hexdigest()],
+        )
+        dist_farewell = BaselineDistribution(
+            samples=6,
+            pass_rates={"contains": 0.8333},
+            assertion_counts={"contains": {"pass": 5, "fail": 1}},
+            behavioral_passes=5,
+            behavioral_samples=6,
+            output_hashes=[hashlib.sha256(b"Goodbye, World!").hexdigest()],
+        )
+
+        baseline_file = config_file.parent / "promptdrift.baseline.json"
+        existing = Baseline(
+            schema_version=3,
+            promptdrift_version="0.4.0",
+            generated_at="2026-01-01T00:00:00Z",  # type: ignore[arg-type]
+            provider={"type": "mock", "model": "echo"},
+            tests={
+                "greeting": {
+                    "output_hash": hashlib.sha256(b"Hello, World!").hexdigest(),
+                    "provenance": report.tests[0].provenance,
+                    "status": "PASS",
+                    "assertions": {"contains": True},
+                    "metrics": {},
+                    "distribution": dist_greeting,
+                },
+                "farewell": {
+                    "output_hash": report.tests[1].output_hash,
+                    "provenance": report.tests[1].provenance,
+                    "status": "PASS",
+                    "assertions": {"contains": True},
+                    "metrics": {},
+                    "distribution": dist_farewell,
+                },
+            },
+        )
+        baseline_file.write_text(existing.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+        result = CliRunner().invoke(
+            app, ["accept", "-c", str(config_file), "--run-id", run_id, "--force"]
+        )
+        assert result.exit_code == 0, result.output
+        updated = load_baseline(baseline_file)
+        # Unchanged farewell preserves its calibrated distribution.
+        assert updated.tests["farewell"].distribution == dist_farewell
+        # Changed greeting gets the promoted output hash and clears stale calibration.
+        assert updated.tests["greeting"].output_hash == report.tests[0].output_hash
+        assert updated.tests["greeting"].distribution is None
+
+    def test_accept_run_id_selective_scenario_preserves_other_calibration_distributions(
+        self, test_project
+    ):
+        from promptdrift.models.baseline import BaselineDistribution
+
+        config, config_file = test_project
+        run_id = "selective-dist-run"
+        report = _create_sample_monitor_report(
+            run_id=run_id, config=config, config_path=config_file
+        )
+        report.tests[0] = report.tests[0].model_copy(
+            update={"output_hash": hashlib.sha256(b"Hello, updated!").hexdigest()}
+        )
+        _save_reviewed_report(report, config, config_file)
+
+        dist_farewell = BaselineDistribution(
+            samples=8,
+            pass_rates={"contains": 1.0},
+            assertion_counts={"contains": {"pass": 8, "fail": 0}},
+            behavioral_passes=8,
+            behavioral_samples=8,
+            output_hashes=[hashlib.sha256(b"Goodbye, World!").hexdigest()],
+        )
+        baseline_file = config_file.parent / "promptdrift.baseline.json"
+        existing = Baseline(
+            schema_version=3,
+            promptdrift_version="0.4.0",
+            generated_at="2026-01-01T00:00:00Z",  # type: ignore[arg-type]
+            provider={"type": "mock", "model": "echo"},
+            tests={
+                "greeting": {
+                    "output_hash": hashlib.sha256(b"Hello, World!").hexdigest(),
+                    "provenance": report.tests[0].provenance,
+                    "status": "PASS",
+                    "assertions": {"contains": True},
+                    "metrics": {},
+                },
+                "farewell": {
+                    "output_hash": report.tests[1].output_hash,
+                    "provenance": report.tests[1].provenance,
+                    "status": "PASS",
+                    "assertions": {"contains": True},
+                    "metrics": {},
+                    "distribution": dist_farewell,
+                },
+            },
+        )
+        baseline_file.write_text(existing.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+        result = CliRunner().invoke(
+            app,
+            [
+                "accept",
+                "-c",
+                str(config_file),
+                "--run-id",
+                run_id,
+                "--scenario",
+                "greeting",
+                "--force",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        updated = load_baseline(baseline_file)
+        assert updated.tests["farewell"].distribution == dist_farewell
+
+    def test_accept_run_id_drops_invalid_existing_distribution(self, test_project):
+        from promptdrift.models.baseline import BaselineDistribution
+
+        config, config_file = test_project
+        run_id = "invalid-dist-run"
+        report = _create_sample_monitor_report(
+            run_id=run_id, config=config, config_path=config_file
+        )
+        _save_reviewed_report(report, config, config_file)
+
+        invalid_dist = BaselineDistribution(
+            samples=5,
+            pass_rates={},
+            assertion_counts={},
+            output_hashes=[report.tests[1].output_hash],
+        )
+        baseline_file = config_file.parent / "promptdrift.baseline.json"
+        existing = Baseline(
+            schema_version=3,
+            promptdrift_version="0.4.0",
+            generated_at="2026-01-01T00:00:00Z",  # type: ignore[arg-type]
+            provider={"type": "mock", "model": "echo"},
+            tests={
+                "greeting": {
+                    "output_hash": report.tests[0].output_hash,
+                    "provenance": report.tests[0].provenance,
+                    "status": "PASS",
+                    "assertions": {"contains": True},
+                    "metrics": {},
+                },
+                "farewell": {
+                    "output_hash": report.tests[1].output_hash,
+                    "provenance": report.tests[1].provenance,
+                    "status": "PASS",
+                    "assertions": {"contains": True},
+                    "metrics": {},
+                    "distribution": invalid_dist,
+                },
+            },
+        )
+        baseline_file.write_text(existing.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+        result = CliRunner().invoke(
+            app, ["accept", "-c", str(config_file), "--run-id", run_id, "--force"]
+        )
+        assert result.exit_code == 0, result.output
+        updated = load_baseline(baseline_file)
+        assert updated.tests["farewell"].distribution is None

@@ -1,0 +1,12 @@
+version: 2
+provider:
+  type: mock
+  model: local-echo
+baseline:
+  path: baseline.json
+tests:
+  - id: test-echo
+    prompt: prompt.txt
+    assertions:
+      - type: contains
+        value: ok
