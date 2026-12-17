@@ -1,15 +1,24 @@
 from .baseline import Baseline, BaselineDistribution, BaselineTest
 from .capture import Interaction, Scenario, ScenarioLibrary
 from .config import Config, ProviderConfig, ResilienceConfig, StorageConfig
-from .result import EvaluationResult, ModelResponse, RegressionReport, TestRun
+from .result import EvaluationResult, ModelResponse, RegressionReport, TestRun, TurnRun
 from .snapshot import ObservationSnapshot, SnapshotCase
-from .test import Assertion, Evaluator, RequestEnvelope, TestCase, ToolSchema
+from .test import (
+    Assertion,
+    ChatMessage,
+    Evaluator,
+    RequestEnvelope,
+    ScriptedTurn,
+    TestCase,
+    ToolSchema,
+)
 
 __all__ = [
     "Assertion",
     "Baseline",
     "BaselineDistribution",
     "BaselineTest",
+    "ChatMessage",
     "Config",
     "EvaluationResult",
     "Evaluator",
@@ -22,9 +31,11 @@ __all__ = [
     "ResilienceConfig",
     "Scenario",
     "ScenarioLibrary",
+    "ScriptedTurn",
     "SnapshotCase",
     "StorageConfig",
     "TestCase",
     "TestRun",
     "ToolSchema",
+    "TurnRun",
 ]

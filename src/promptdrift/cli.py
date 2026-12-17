@@ -761,25 +761,20 @@ def doctor(
             ]
         )
         for test_case in loaded.tests:
-            from .templates import render_prompt, render_prompt_text
+            from .templates import render_test_inputs
 
-            prompt_label = (
-                test_case.prompt
-                if test_case.prompt is not None
-                else f"inline: {test_case.prompt_text}"
-            )
+            if test_case.prompt is not None:
+                target_label = f"Prompt renders: {test_case.prompt}"
+            elif test_case.prompt_text is not None:
+                target_label = f"Prompt renders: inline: {test_case.prompt_text}"
+            else:
+                target_label = f"Messages render: {test_case.id}"
             try:
-                if test_case.prompt_text is not None:
-                    render_prompt_text(test_case.prompt_text, test_case.variables)
-                else:
-                    assert test_case.prompt is not None
-                    render_prompt(
-                        loaded.resolve_path(config_path, test_case.prompt), test_case.variables
-                    )
+                render_test_inputs(loaded, config_path, test_case)
                 renderable = True
             except (TemplateError, OSError):
                 renderable = False
-            checks.append({"name": f"Prompt renders: {prompt_label}", "passed": renderable})
+            checks.append({"name": target_label, "passed": renderable})
         key_env_defaults = {
             "openai": "OPENAI_API_KEY",
             "anthropic": "ANTHROPIC_API_KEY",

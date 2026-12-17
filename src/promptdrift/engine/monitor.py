@@ -7,7 +7,6 @@ an application's code/retrieval/environment remained unchanged.
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 from promptdrift.engine.baseline import (
@@ -19,20 +18,29 @@ from promptdrift.engine.baseline import (
     calculate_wilson_interval,
     has_behavioral_failure,
     has_operational_failure,
+    is_behavioral_outcome_resolved,
     load_baseline,
     resolve_calibrated_probe_stats,
 )
-from promptdrift.engine.provenance import ENVELOPE_COMPONENTS, digest, fingerprint, with_response
-from promptdrift.engine.runner import evaluate_response, evaluation_status
+from promptdrift.engine.provenance import (
+    ENVELOPE_COMPONENTS,
+    compute_run_output_hash,
+    digest,
+    fingerprint,
+)
+from promptdrift.engine.runner import (
+    aexecute_test_case,
+    execute_test_case,
+    validate_provider_capabilities,
+)
 from promptdrift.engine.suite import resolve_suite
 from promptdrift.errors import ConfigError, ProviderBudgetExceededError, ProviderError
-from promptdrift.models import BaselineTest, Config, TestCase
+from promptdrift.models import BaselineTest, Config, TestCase, TestRun
 from promptdrift.models.monitor import Diagnosis, MonitorCase, MonitorReport, SampleResult
 from promptdrift.models.provenance import Provenance
-from promptdrift.models.result import ModelResponse
 from promptdrift.providers import RequestBudget, create_provider
 from promptdrift.storage.snapshots import save_snapshot, snapshot_from_report
-from promptdrift.templates import render_prompt, render_prompt_text
+from promptdrift.templates import RenderedInputs, render_test_inputs
 
 
 def _diagnose(
@@ -53,6 +61,7 @@ def _diagnose(
     legacy_behavioral_aliases: set[str] | None = None,
     ambiguous_assertion_names: set[str] | None = None,
     strict_identifier_mapping: bool = False,
+    evaluated_behavioral_samples: int | None = None,
 ) -> tuple[Diagnosis, str, list[str]]:
     """Triage monitoring evidence using a consistent diagnosis-priority policy.
 
@@ -73,10 +82,20 @@ def _diagnose(
        statistics preserved in ``evidence``.
     """
     completed_samples = max(0, samples - errors)
-    probe_passes = max(0, completed_samples - behavioral_failures)
+    behavioral_samples = (
+        completed_samples
+        if evaluated_behavioral_samples is None
+        else max(0, min(completed_samples, evaluated_behavioral_samples))
+    )
+    unresolved_behavioral_samples = max(0, completed_samples - behavioral_samples)
+    probe_passes = max(0, behavioral_samples - behavioral_failures)
     evidence = [
         f"{completed_samples}/{samples} probes completed; {failures} failed contracts; {changes} changed outputs."
     ]
+    if unresolved_behavioral_samples > 0:
+        evidence.append(
+            f"{unresolved_behavioral_samples}/{completed_samples} completed probes halted early before all behavioral checks ran and were excluded from behavioral pass-rate denominators."
+        )
     evidence.extend(sorted(response_signals))
     changed_fields = []
     if old and old.provenance:
@@ -115,18 +134,23 @@ def _diagnose(
         if completed_samples == 0:
             evidence.append("0 completed probes available for behavioral evaluation.")
             return
-        completed_pass_rate = probe_passes / completed_samples
+        if behavioral_samples == 0:
+            evidence.append(
+                f"0 probes completed full behavioral evaluation; {errors}/{samples} probes had provider errors."
+            )
+            return
+        completed_pass_rate = probe_passes / behavioral_samples
         completed_lower_ci, completed_upper_ci = calculate_wilson_interval(
-            probe_passes, completed_samples, confidence=0.95
+            probe_passes, behavioral_samples, confidence=0.95
         )
         evidence.append(
-            f"Completed behavioral probes: {probe_passes}/{completed_samples} "
+            f"Completed behavioral probes: {probe_passes}/{behavioral_samples} "
             f"({completed_pass_rate:.1%}), 95% Wilson CI [{completed_lower_ci:.1%}, {completed_upper_ci:.1%}]; "
             f"{errors}/{samples} probes had provider errors."
         )
-        if completed_samples < MIN_CALIBRATED_MONITOR_SAMPLES:
+        if behavioral_samples < MIN_CALIBRATED_MONITOR_SAMPLES:
             evidence.append(
-                f"Completed monitoring sample count ({completed_samples}) is below minimum "
+                f"Completed monitoring sample count ({behavioral_samples}) is below minimum "
                 f"({MIN_CALIBRATED_MONITOR_SAMPLES}) for statistical inference."
             )
 
@@ -211,28 +235,39 @@ def _diagnose(
                     "Calibrated baseline distribution is incomplete or incompatible; cannot establish behavioral drift.",
                     evidence,
                 )
+        elif behavioral_samples <= 0:
+            evidence.append(
+                "No completed monitoring probes evaluated behavioral contracts after early termination."
+            )
+            if errors:
+                return _provider_error_result()
+            return (
+                "insufficient_evidence",
+                "Completed probes halted early before behavioral contracts could be evaluated.",
+                evidence,
+            )
         else:
             lower_ci, upper_ci = calculate_wilson_interval(base_passes, base_total, confidence=0.95)
-            probe_pass_rate = probe_passes / completed_samples
+            probe_pass_rate = probe_passes / behavioral_samples
             probe_lower_ci, probe_upper_ci = calculate_wilson_interval(
-                probe_passes, completed_samples, confidence=0.95
+                probe_passes, behavioral_samples, confidence=0.95
             )
             evidence.append(
                 f"Calibrated reference distribution ({base_total} baseline samples): "
                 f"baseline probe pass rate {base_passes}/{base_total} ({base_passes / base_total:.1%}), "
                 f"95% Wilson CI [{lower_ci:.1%}, {upper_ci:.1%}]; "
-                f"probe pass rate {probe_passes}/{completed_samples} ({probe_pass_rate:.1%}), "
+                f"probe pass rate {probe_passes}/{behavioral_samples} ({probe_pass_rate:.1%}), "
                 f"95% Wilson CI [{probe_lower_ci:.1%}, {probe_upper_ci:.1%}]."
             )
             if behavioral_failures > 0:
                 if (
                     base_total < MIN_CALIBRATED_BASELINE_SAMPLES
-                    or completed_samples < MIN_CALIBRATED_MONITOR_SAMPLES
+                    or behavioral_samples < MIN_CALIBRATED_MONITOR_SAMPLES
                 ):
                     evidence.append(
                         f"Calibrated comparison requires at least {MIN_CALIBRATED_BASELINE_SAMPLES} baseline samples "
                         f"and {MIN_CALIBRATED_MONITOR_SAMPLES} completed monitoring samples "
-                        f"(observed {base_total} baseline, {completed_samples} completed monitoring)."
+                        f"(observed {base_total} baseline, {behavioral_samples} completed monitoring)."
                     )
                     if errors:
                         return _provider_error_result()
@@ -243,10 +278,10 @@ def _diagnose(
                     )
 
                 diff_lower, diff_upper = calculate_newcombe_wilson_interval(
-                    base_passes, base_total, probe_passes, completed_samples, confidence=0.95
+                    base_passes, base_total, probe_passes, behavioral_samples, confidence=0.95
                 )
                 p_value = calculate_fisher_exact_less(
-                    probe_passes, completed_samples, base_passes, base_total
+                    probe_passes, behavioral_samples, base_passes, base_total
                 )
                 evidence.append(
                     "Two-proportion comparison: pass-rate difference 95% Newcombe-Wilson CI "
@@ -293,7 +328,7 @@ def _diagnose(
             if errors:
                 return _provider_error_result()
 
-    if behavioral_failures == completed_samples and completed_samples >= 2:
+    if behavioral_failures == behavioral_samples and behavioral_samples >= 2:
         if errors:
             return (
                 "observed_model_drift",
@@ -307,7 +342,7 @@ def _diagnose(
         )
     if errors:
         return _provider_error_result()
-    if 0 < behavioral_failures < completed_samples:
+    if 0 < behavioral_failures < behavioral_samples:
         return (
             "stochastic_behavior",
             "Repeated probes disagree on behavioral contracts; investigate variability, not a confirmed model update.",
@@ -328,26 +363,28 @@ def _diagnose(
     return "stable", "All probes passed and output hashes match the baseline.", evidence
 
 
-def _probe_sample(provider, prompt: str, active: Config) -> ModelResponse | None:
+def _probe_sample(
+    provider,
+    test: TestCase,
+    rendered: RenderedInputs,
+    active: Config,
+) -> tuple[TestRun, bool] | None:
     try:
-        return provider.complete(
-            prompt,
-            temperature=active.defaults.temperature,
-            max_output_tokens=active.defaults.max_output_tokens,
-        )
+        return execute_test_case(active, provider, test, rendered)
     except ProviderBudgetExceededError:
         raise
     except ProviderError:
         return None
 
 
-async def _aprobe_sample(provider, prompt: str, active: Config) -> ModelResponse | None:
+async def _aprobe_sample(
+    provider,
+    test: TestCase,
+    rendered: RenderedInputs,
+    active: Config,
+) -> tuple[TestRun, bool] | None:
     try:
-        return await provider.acomplete(
-            prompt,
-            temperature=active.defaults.temperature,
-            max_output_tokens=active.defaults.max_output_tokens,
-        )
+        return await aexecute_test_case(active, provider, test, rendered)
     except ProviderBudgetExceededError:
         raise
     except ProviderError:
@@ -355,37 +392,40 @@ async def _aprobe_sample(provider, prompt: str, active: Config) -> ModelResponse
 
 
 async def _acollect_monitor_responses(
-    prepared: list[tuple[TestCase, str, Provenance]],
+    prepared: list[tuple[TestCase, RenderedInputs, Provenance]],
     samples: int,
     provider,
     active: Config,
-) -> list[list[ModelResponse | None]]:
+) -> list[list[tuple[TestRun, bool] | None]]:
     import asyncio
 
     concurrency = active.provider.resilience.concurrency
     sem = asyncio.Semaphore(concurrency)
 
-    async def _bounded_probe(prompt: str) -> ModelResponse | None:
+    async def _bounded_probe(
+        test: TestCase, rendered: RenderedInputs
+    ) -> tuple[TestRun, bool] | None:
         async with sem:
-            return await _aprobe_sample(provider, prompt, active)
+            return await _aprobe_sample(provider, test, rendered, active)
 
-    flat_tasks = [_bounded_probe(prompt) for _, prompt, _ in prepared for _ in range(samples)]
+    flat_tasks = [
+        _bounded_probe(test, rendered) for test, rendered, _ in prepared for _ in range(samples)
+    ]
     flat_results = await asyncio.gather(*flat_tasks)
     return [list(flat_results[i * samples : (i + 1) * samples]) for i in range(len(prepared))]
 
 
 def _collect_monitor_responses(
-    prepared: list[tuple[TestCase, str, Provenance]],
+    prepared: list[tuple[TestCase, RenderedInputs, Provenance]],
     samples: int,
     provider,
     active: Config,
-) -> list[list[ModelResponse | None]]:
-    planned_requests = len(prepared) * samples
+) -> list[list[tuple[TestRun, bool] | None]]:
     concurrency = active.provider.resilience.concurrency
-    if concurrency <= 1 or planned_requests <= 1:
+    if concurrency <= 1 or len(prepared) * samples <= 1:
         return [
-            [_probe_sample(provider, prompt, active) for _ in range(samples)]
-            for _, prompt, _ in prepared
+            [_probe_sample(provider, test, rendered, active) for _ in range(samples)]
+            for test, rendered, _ in prepared
         ]
 
     from promptdrift.providers.resilience import run_async_sync
@@ -406,17 +446,14 @@ def monitor_suite(
     baseline_path = config.resolve_path(config_path, config.baseline.path)
     baseline = load_baseline(baseline_path)
     active, _ = resolve_suite(config, config_path)
-    prepared: list[tuple[TestCase, str, Provenance]] = []
+    validate_provider_capabilities(active)
+    prepared: list[tuple[TestCase, RenderedInputs, Provenance]] = []
     for test in active.tests:
-        if test.prompt_text is not None:
-            prompt = render_prompt_text(test.prompt_text, test.variables)
-        else:
-            assert test.prompt is not None
-            prompt = render_prompt(active.resolve_path(config_path, test.prompt), test.variables)
-        prepared.append((test, prompt, fingerprint(active, test, prompt)))
+        rendered = render_test_inputs(active, config_path, test)
+        prepared.append((test, rendered, fingerprint(active, test, rendered)))
 
     request_budget = active.provider.resilience.request_budget
-    planned_requests = len(prepared) * samples
+    planned_requests = sum(1 + len(test.turns) for test, _, _ in prepared) * samples
     if request_budget is not None and planned_requests > request_budget:
         raise ProviderBudgetExceededError(
             f"Planned requests ({planned_requests}) exceed request budget ({request_budget})"
@@ -430,11 +467,14 @@ def monitor_suite(
     )
     all_responses = _collect_monitor_responses(prepared, samples, provider, active)
     results = []
-    for (test, prompt, provenance), test_responses in zip(prepared, all_responses, strict=True):
+    for (test, _, provenance), sample_results in zip(prepared, all_responses, strict=True):
         old = baseline.tests.get(test.id)
-        failures = behavioral_failures = operational_failures = errors = changes = warnings = 0
+        failures = behavioral_failures = evaluated_behavioral_samples = operational_failures = (
+            errors
+        ) = changes = warnings = 0
         signals: set[str] = set()
         observed_output_hash: str | None = None
+        observed_turn_hashes: list[str] = []
         observed_assertions: dict[str, bool] = {}
         observed_metrics: dict[str, float | int | None] = {}
         observed_provenance: Provenance | None = None
@@ -442,15 +482,30 @@ def monitor_suite(
         behavioral_names: set[str] = set()
         declared_operational_names: set[str] = set(test.thresholds)
         warn_names: set[str] = set()
+        total_turns = 1 + len(test.turns)
         for assertion in test.assertions:
-            if assertion.type in OPERATIONAL_ASSERTIONS:
-                declared_operational_names.add(assertion.label)
-            elif assertion.severity == "warn":
-                warn_names.add(assertion.label)
+            if total_turns > 1 or assertion.turn is not None:
+                if assertion.turn == "all_turns":
+                    turn_indices = range(1, total_turns + 1)
+                elif assertion.turn is not None:
+                    turn_indices = (assertion.turn,)
+                else:
+                    turn_indices = (total_turns,)
+                emitted_labels = [f"turn {idx}: {assertion.label}" for idx in turn_indices]
             else:
-                behavioral_names.add(assertion.label)
+                emitted_labels = [assertion.label]
+
+            if assertion.type in OPERATIONAL_ASSERTIONS:
+                declared_operational_names.update(emitted_labels)
+            elif assertion.severity == "warn":
+                warn_names.update(emitted_labels)
+            else:
+                behavioral_names.update(emitted_labels)
         if test.output.format == "json":
-            behavioral_names.add("output.format")
+            if total_turns > 1:
+                behavioral_names.add(f"turn {total_turns}: output.format")
+            else:
+                behavioral_names.add("output.format")
 
         # Unique type-based aliases allow legacy assertion_counts keyed by Assertion.type
         # (when Assertion.name was set) to reconstruct without colliding across severities.
@@ -471,8 +526,8 @@ def monitor_suite(
             ):
                 legacy_behavioral_aliases.add(assertion.type)
 
-        for sample_index, response in enumerate(test_responses, start=1):
-            if response is None:
+        for sample_index, sample_result in enumerate(sample_results, start=1):
+            if sample_result is None:
                 errors += 1
                 samples_detail.append(
                     SampleResult(
@@ -484,34 +539,41 @@ def monitor_suite(
                     )
                 )
                 continue
-            evaluations = evaluate_response(test, response)
-            status = evaluation_status(evaluations)
+            run, sample_behavioral_failure = sample_result
+            status = run.status
             failures += status == "FAIL"
             warnings += status == "WARN"
-            behavioral_failures += has_behavioral_failure(evaluations, test)
-            operational_failures += has_operational_failure(evaluations, test)
-            observed = with_response(provenance, response)
-            observed_output_hash = hashlib.sha256(response.output.encode()).hexdigest()
+            sample_beh_failed = sample_behavioral_failure or has_behavioral_failure(
+                run.evaluations, test
+            )
+            behavioral_failures += sample_beh_failed
+            if sample_beh_failed or is_behavioral_outcome_resolved(run, test):
+                evaluated_behavioral_samples += 1
+            operational_failures += has_operational_failure(run.evaluations, test)
+            observed = run.provenance or provenance
+            observed_output_hash = compute_run_output_hash(run)
+            observed_turn_hashes = [turn.output_hash for turn in run.turns]
             failed_assertions = [
-                evaluation.assertion for evaluation in evaluations if not evaluation.passed
+                evaluation.assertion for evaluation in run.evaluations if not evaluation.passed
             ]
             samples_detail.append(
                 SampleResult(
                     index=sample_index,
                     status=status,
                     output_hash=observed_output_hash,
-                    latency_ms=response.latency_ms,
+                    turn_output_hashes=observed_turn_hashes,
+                    latency_ms=run.latency_ms,
                     failed_assertions=failed_assertions,
                 )
             )
             observed_assertions = {
-                evaluation.assertion: evaluation.passed for evaluation in evaluations
+                evaluation.assertion: evaluation.passed for evaluation in run.evaluations
             }
             observed_metrics = {
-                "latency_ms": response.latency_ms,
-                "input_tokens": response.input_tokens,
-                "output_tokens": response.output_tokens,
-                "estimated_cost_usd": response.estimated_cost_usd,
+                "latency_ms": run.latency_ms,
+                "input_tokens": run.input_tokens,
+                "output_tokens": run.output_tokens,
+                "estimated_cost_usd": run.estimated_cost_usd,
             }
             observed_provenance = observed
             if old:
@@ -564,6 +626,7 @@ def monitor_suite(
             legacy_behavioral_aliases=legacy_behavioral_aliases,
             ambiguous_assertion_names=ambiguous_names,
             strict_identifier_mapping=True,
+            evaluated_behavioral_samples=evaluated_behavioral_samples,
         )
         status = (
             "ERROR"
@@ -595,6 +658,7 @@ def monitor_suite(
                 output_changes=changes,
                 evidence=evidence,
                 output_hash=observed_output_hash,
+                turn_output_hashes=observed_turn_hashes,
                 assertions=observed_assertions,
                 metrics=observed_metrics,
                 provenance=observed_provenance,

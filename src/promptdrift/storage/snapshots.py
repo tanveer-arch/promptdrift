@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from promptdrift.engine.provenance import compute_run_output_hash
 from promptdrift.errors import PromptDriftError
 from promptdrift.models import Config, ObservationSnapshot, RegressionReport
 from promptdrift.models.monitor import MonitorReport
@@ -61,6 +62,7 @@ def _snapshot_cases(report: MonitorReport | RegressionReport) -> list[dict[str, 
                 "test_id": case.test_id,
                 "status": case.status,
                 "output_hash": case.output_hash,
+                "turn_output_hashes": case.turn_output_hashes,
                 "assertions": case.assertions,
                 "metrics": case.metrics,
                 "provenance": case.provenance,
@@ -71,7 +73,8 @@ def _snapshot_cases(report: MonitorReport | RegressionReport) -> list[dict[str, 
         {
             "test_id": case.test_id,
             "status": case.status,
-            "output_hash": hashlib.sha256(case.output.encode("utf-8")).hexdigest(),
+            "output_hash": compute_run_output_hash(case),
+            "turn_output_hashes": [turn.output_hash for turn in case.turns],
             "assertions": {result.assertion: result.passed for result in case.evaluations},
             "metrics": {
                 "latency_ms": case.latency_ms,

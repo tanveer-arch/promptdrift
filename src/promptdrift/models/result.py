@@ -6,7 +6,13 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from .provenance import Provenance
 
@@ -22,6 +28,14 @@ class ModelResponse(BaseModel):
     resolved_model: str | None = None
     system_fingerprint: str | None = None
     estimated_cost_usd: float | None = Field(default=None, ge=0)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def omit_empty_metadata(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if not self.metadata:
+            data.pop("metadata", None)
+        return data
 
 
 class EvaluationResult(BaseModel):
@@ -32,6 +46,27 @@ class EvaluationResult(BaseModel):
     actual: Any = None
     reason: str
     severity: Literal["fail", "warn"] = "fail"
+    turn: int | None = Field(default=None, ge=1)
+
+    @model_serializer(mode="wrap")
+    def omit_absent_turn(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if self.turn is None:
+            data.pop("turn", None)
+        return data
+
+
+class TurnRun(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    turn: int = Field(ge=1)
+    output: str
+    output_hash: str
+    latency_ms: float = Field(ge=0)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    estimated_cost_usd: float | None = Field(default=None, ge=0)
+    evaluations: list[EvaluationResult] = Field(default_factory=list)
+    status: Literal["PASS", "WARN", "FAIL"] = "PASS"
 
 
 class TestRun(BaseModel):
@@ -48,7 +83,15 @@ class TestRun(BaseModel):
     estimated_cost_usd: float | None = None
     provenance: Provenance | None = None
     evaluations: list[EvaluationResult] = Field(default_factory=list)
+    turns: list[TurnRun] = Field(default_factory=list)
     status: Literal["PASS", "WARN", "FAIL"] = "PASS"
+
+    @model_serializer(mode="wrap")
+    def omit_empty_turns(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if not self.turns:
+            data.pop("turns", None)
+        return data
 
 
 class RegressionReport(BaseModel):

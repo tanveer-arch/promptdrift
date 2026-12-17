@@ -78,7 +78,7 @@ provider:
   base_url: https://api.anthropic.com/v1  # optional, for proxies
 ```
 
-The `system` value is sent in the top level `system` field of the request. When it is omitted, no system prompt is sent. The rendered test prompt is always sent as a single user message.
+The `system` value is sent in the top level `system` field of the request. When it is omitted, no system prompt is sent. Single-turn `prompt` tests send a single user message; multi-turn `messages` tests map leading `system` turns to `system` (combined with `provider.system` if configured) and alternating `user`/`assistant` turns to `/v1/messages`.
 
 ### Environment
 
@@ -150,7 +150,7 @@ No API key is needed — Ollama runs locally.
 ### Supported response shape
 
 The adapter sends a non-streaming request to the Generate API and requires a
-string `response` field. The returned `model`, `prompt_eval_count`, and
+string `response` field. Multi-turn `messages` and `turns` are rejected at config/provider validation before making any network calls because `/api/generate` accepts only a single prompt string. The returned `model`, `prompt_eval_count`, and
 `eval_count` fields are optional; each absent field remains unknown. Malformed values produce a safe provider error. The
 Chat API `message` envelope, streamed JSON-lines responses, and non-text
 completions are unsupported. Other response fields are ignored and are never
@@ -170,7 +170,8 @@ provider:
 
 ### Behavior
 
-- **Output:** The prompt text, whitespace-normalized and trimmed.
+- **Output:** The prompt text (or final turn content for multi-turn `messages`), whitespace-normalized and trimmed.
+- **Metadata:** Multi-turn calls record `turn_count` in `ModelResponse.metadata`.
 - **Tokens:** Estimated from word count.
 - **Latency:** Measured local processing time; no performance guarantee.
 - **Cost:** Always `$0.00`.
@@ -199,6 +200,16 @@ from promptdrift.models.result import ModelResponse
 class MyProvider(Provider):
     def complete(self, prompt: str, *, temperature: float, max_output_tokens: int) -> ModelResponse:
         # Call your backend and return a normalized response
+        ...
+
+    def complete_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_output_tokens: int,
+    ) -> ModelResponse:
+        # Optional: override to support multi-turn conversations
         ...
 ```
 

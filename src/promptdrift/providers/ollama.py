@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 import httpx
 
+from promptdrift.errors import ProviderResponseError
 from promptdrift.models.result import ModelResponse
 
 from .base import Provider
@@ -101,3 +102,25 @@ class OllamaProvider(Provider):
         res = await self.executor.aexecute(_attempt, start_time=start)
         res.latency_ms = round((self.executor.clock() - start) * 1000, 2)
         return res
+
+    def complete_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_output_tokens: int,
+    ) -> ModelResponse:
+        raise ProviderResponseError(
+            "Ollama uses the single-prompt /api/generate endpoint and does not support multi-turn messages."
+        )
+
+    async def acomplete_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_output_tokens: int,
+    ) -> ModelResponse:
+        raise ProviderResponseError(
+            "Ollama uses the single-prompt /api/generate endpoint and does not support multi-turn messages."
+        )

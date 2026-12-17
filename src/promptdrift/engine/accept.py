@@ -230,18 +230,16 @@ def accept_from_snapshot(
     failing_cases: list[str] = []
 
     from promptdrift.engine.provenance import fingerprint
-    from promptdrift.templates import render_prompt, render_prompt_text
+    from promptdrift.templates import render_test_inputs
 
-    current_provenance: dict[str, Provenance] = {}
-    for test in active.tests:
-        if test.prompt_text is not None:
-            prompt_content = render_prompt_text(test.prompt_text, test.variables)
-        else:
-            assert test.prompt is not None
-            prompt_content = render_prompt(
-                active.resolve_path(config_path, test.prompt), test.variables
-            )
-        current_provenance[test.id] = fingerprint(active, test, prompt_content)
+    current_provenance: dict[str, Provenance] = {
+        test.id: fingerprint(
+            active,
+            test,
+            render_test_inputs(active, config_path, test),
+        )
+        for test in active.tests
+    }
 
     for test_id in target_ids:
         case = report_cases_by_id[test_id]
@@ -299,6 +297,7 @@ def accept_from_snapshot(
         )
         merged_tests[test_id] = BaselineTest(
             output_hash=case.output_hash,  # type: ignore[arg-type]
+            turn_output_hashes=case.turn_output_hashes,
             provenance=case.provenance,
             status=status,
             assertions=case.assertions,

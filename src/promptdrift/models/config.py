@@ -7,7 +7,27 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .test import TestCase
+from .test import ChatMessage, ScriptedTurn, TestCase
+
+__all__ = [
+    "BaselineConfig",
+    "CIConfig",
+    "ChatMessage",
+    "Config",
+    "DEFAULT_BUSY_TIMEOUT_MS",
+    "Defaults",
+    "EvaluationConfig",
+    "PolicyConfig",
+    "ProjectConfig",
+    "ProviderConfig",
+    "ResilienceConfig",
+    "ScenariosConfig",
+    "ScriptedTurn",
+    "SemanticEvalConfig",
+    "SourcesConfig",
+    "StorageConfig",
+    "TestCase",
+]
 
 
 class ResilienceConfig(BaseModel):
@@ -155,6 +175,10 @@ class Config(BaseModel):
             raise ValueError("tests list cannot be empty for version: 1")
         if not self.tests and not self.scenarios and not self.sources:
             raise ValueError("either tests or scenarios must be configured")
+        if self.provider.type == "ollama" and any(test.is_multi_turn for test in self.tests):
+            raise ValueError(
+                "ollama provider uses the single-prompt /api/generate endpoint and does not support multi-turn messages or turns"
+            )
         return self
 
     def resolve_path(self, config_path: Path, value: str) -> Path:

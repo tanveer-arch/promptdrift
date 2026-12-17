@@ -92,6 +92,15 @@ def record_report(
                 test.input = "[suppressed]"
                 test.output = "[suppressed]"
 
+                for turn in test.turns:
+                    turn.output = "[suppressed]"
+                    for evaluation in turn.evaluations:
+                        evaluation.expected = None
+                        evaluation.actual = None
+                        evaluation.reason = (
+                            "Passed." if evaluation.passed else "Contract not satisfied."
+                        )
+
                 for evaluation in test.evaluations:
                     evaluation.expected = None
                     evaluation.actual = None

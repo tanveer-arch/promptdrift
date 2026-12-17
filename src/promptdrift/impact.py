@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from promptdrift.engine.provenance import compute_run_output_hash
 from promptdrift.models.baseline import Baseline
 from promptdrift.models.result import RegressionReport, TestRun
 
@@ -87,7 +87,7 @@ def classify_scenario_change(
             details="New scenario not present in baseline.",
         )
 
-    curr_hash = hashlib.sha256(current_run.output.encode()).hexdigest()
+    curr_hash = compute_run_output_hash(current_run)
     output_changed = curr_hash != base_test.output_hash
 
     base_lat = base_test.metrics.get("latency_ms") or 0.0

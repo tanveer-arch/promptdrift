@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
-
+from promptdrift.engine.provenance import compute_run_output_hash
 from promptdrift.models import Baseline, RegressionReport
 
 
@@ -17,7 +16,7 @@ def compare_to_baseline(report: RegressionReport, baseline: Baseline) -> Regress
                     _diagnostic("baseline", "existing test", "new test", "Test has no baseline.")
                 )
             continue
-        changed = hashlib.sha256(run.output.encode()).hexdigest() != old.output_hash
+        changed = compute_run_output_hash(run) != old.output_hash
         if changed and run.status == "PASS":
             # An output change retains PASS because no behavioral contract has been violated.
             run.evaluations.append(

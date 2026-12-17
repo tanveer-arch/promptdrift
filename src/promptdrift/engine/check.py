@@ -15,6 +15,7 @@ from promptdrift.git import GitContext
 from promptdrift.impact import ImpactRadiusReport, calculate_impact_radius
 from promptdrift.models import Config, RegressionReport, TestCase
 from promptdrift.storage.snapshots import save_snapshot, snapshot_from_report
+from promptdrift.templates import test_template_paths
 
 
 def orchestrate_check(
@@ -43,15 +44,14 @@ def orchestrate_check(
     repo_root = git.get_repo_root()
     changed_paths = {(repo_root / item).resolve() for item in changed_files} if repo_root else set()
     prompt_paths_by_id = {
-        test.id: config.resolve_path(config_path, test.prompt).resolve()
-        for test in tests
-        if test.prompt is not None
+        test.id: set(test_template_paths(config, config_path, test)) for test in tests
     }
+    all_prompt_paths = {path for paths in prompt_paths_by_id.values() for path in paths}
     # Git paths are worktree-relative; prompts are config-relative, as in the runner.
     # Only select cases when every change maps to a known prompt. Otherwise run all.
-    if selective and changed_paths and changed_paths <= set(prompt_paths_by_id.values()):
+    if selective and changed_paths and changed_paths <= all_prompt_paths:
         affected: list[TestCase] = [
-            test for test in tests if prompt_paths_by_id[test.id] in changed_paths
+            test for test in tests if prompt_paths_by_id[test.id] & changed_paths
         ]
         skipped_ids = {t.id for t in tests} - {t.id for t in affected}
         selected_tests = affected
@@ -65,9 +65,7 @@ def orchestrate_check(
         report.baseline_path = str(baseline_path)
 
     current_git_sha = git.get_head_sha()
-    prompt_paths = [
-        config.resolve_path(config_path, t.prompt) for t in tests if t.prompt is not None
-    ]
+    prompt_paths = sorted(all_prompt_paths)
     current_prompt_hash = git.compute_prompt_hash(prompt_paths)
 
     impact = calculate_impact_radius(

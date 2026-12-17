@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from .provenance import Provenance
 
@@ -33,6 +39,14 @@ class BaselineTest(BaseModel):
     evaluator_scores: dict[str, float | None] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
     distribution: BaselineDistribution | None = None
+    turn_output_hashes: list[str] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def omit_empty_turn_hashes(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if not self.turn_output_hashes:
+            data.pop("turn_output_hashes", None)
+        return data
 
 
 class Baseline(BaseModel):

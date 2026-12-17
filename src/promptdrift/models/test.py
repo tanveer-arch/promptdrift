@@ -8,7 +8,15 @@ from typing import Any, Literal
 
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 ASSERTION_TYPES = {
     "exact_match",
@@ -51,6 +59,24 @@ class Assertion(BaseModel):
     name: str | None = None
     tolerance_percent: float | None = Field(default=None, ge=0)
     severity: Literal["fail", "warn"] = "fail"
+    turn: int | Literal["all_turns"] | None = None
+
+    @field_validator("turn", mode="before")
+    @classmethod
+    def validate_turn_type(cls, value: Any) -> Any:
+        if value is None or value == "all_turns":
+            return value
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError("turn must be a positive integer (>= 1) or 'all_turns'")
+        return value
+
+    @model_serializer(mode="wrap")
+    def omit_absent_turn(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Keep contract_hash for single-turn assertions byte-identical to earlier v3 baselines.
+        data = handler(self)
+        if self.turn is None:
+            data.pop("turn", None)
+        return data
 
     @model_validator(mode="after")
     def validate_payload(self) -> Assertion:
@@ -156,11 +182,39 @@ class RequestEnvelope(BaseModel):
         return self
 
 
+class _MessageSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content: str | None = None
+    template: str | None = None
+
+    @model_validator(mode="after")
+    def validate_source(self) -> _MessageSource:
+        if (self.content is None) == (self.template is None):
+            raise ValueError("must define exactly one of 'content' or 'template'")
+        if self.template is not None and not self.template.strip():
+            raise ValueError("template path cannot be empty")
+        return self
+
+
+class ChatMessage(_MessageSource):
+    """A single pre-populated turn in a multi-turn conversation input."""
+
+    role: Literal["system", "user", "assistant"]
+
+
+class ScriptedTurn(_MessageSource):
+    """A scripted user follow-up reply executed after the preceding assistant response."""
+
+    role: Literal["user"] = "user"
+
+
 class TestCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     prompt: str | None = None
     prompt_text: str | None = None
+    messages: list[ChatMessage] | None = None
+    turns: list[ScriptedTurn] = Field(default_factory=list)
     variables: dict[str, Any] = Field(default_factory=dict)
     request_envelope: RequestEnvelope | None = None
     assertions: list[Assertion] = Field(default_factory=list)
@@ -170,19 +224,66 @@ class TestCase(BaseModel):
         default_factory=dict
     )
 
-    @model_validator(mode="after")
-    def validate_prompt_source(self) -> TestCase:
-        """Enforce mutual exclusivity between file path ('prompt') and inline string ('prompt_text')."""
-        if (self.prompt is None and self.prompt_text is None) or (
-            self.prompt is not None and self.prompt_text is not None
-        ):
-            raise ValueError("Exactly one of 'prompt' or 'prompt_text' must be provided")
-        return self
+    @property
+    def is_multi_turn(self) -> bool:
+        return self.messages is not None or bool(self.turns)
 
     @model_validator(mode="after")
-    def reject_unimplemented_evaluators(self) -> TestCase:
+    def validate_test_case(self) -> TestCase:
+        """Enforce input exclusivity, multi-turn role rules, and assertion turn bounds."""
         if self.evaluators:
             raise ValueError(
                 "optional evaluators are not available; use deterministic assertions instead"
             )
+        source_count = sum(
+            field is not None for field in (self.prompt, self.prompt_text, self.messages)
+        )
+        if source_count != 1:
+            raise ValueError(
+                "Exactly one of 'prompt', 'prompt_text', or 'messages' must be provided"
+            )
+        if self.prompt is not None and not self.prompt.strip():
+            raise ValueError("test case prompt path cannot be empty")
+        if self.messages is not None:
+            if not self.messages:
+                raise ValueError("messages list cannot be empty")
+            seen_non_system = False
+            expected_role = "user"
+            for idx, message in enumerate(self.messages):
+                if message.role == "system":
+                    if seen_non_system:
+                        raise ValueError(
+                            f"messages[{idx}]: system messages are only allowed at the start of the conversation"
+                        )
+                    continue
+                seen_non_system = True
+                if message.role != expected_role:
+                    raise ValueError(
+                        f"messages[{idx}]: expected role '{expected_role}', got '{message.role}'"
+                    )
+                expected_role = "assistant" if expected_role == "user" else "user"
+            if not seen_non_system:
+                raise ValueError("messages must include at least one user message")
+            if expected_role != "assistant":
+                raise ValueError("messages must end with a user message")
+
+        total_turns = 1 + len(self.turns)
+        for idx, assertion in enumerate(self.assertions):
+            if isinstance(assertion.turn, int) and assertion.turn > total_turns:
+                raise ValueError(
+                    f"assertions[{idx}].turn ({assertion.turn}) exceeds total assistant turns ({total_turns})"
+                )
         return self
+
+    @model_serializer(mode="wrap")
+    def omit_absent_multi_turn_fields(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data = handler(self)
+        if self.prompt_text is None:
+            data.pop("prompt_text", None)
+        if self.messages is None:
+            data.pop("messages", None)
+        if not self.turns:
+            data.pop("turns", None)
+        return data

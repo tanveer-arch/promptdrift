@@ -118,17 +118,52 @@ default to 5000 milliseconds.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `id` | string | Yes | — | Unique test identifier |
-| `prompt` | string | One of `prompt` or `prompt_text` | — | Path to the Jinja2 prompt template; mutually exclusive with `prompt_text` |
-| `prompt_text` | string | One of `prompt` or `prompt_text` | — | Inline Jinja2 prompt template; mutually exclusive with `prompt` |
-| `variables` | dict | No | `{}` | Key-value pairs passed to the template |
+| `prompt` | string | One of `prompt`, `prompt_text`, or `messages` | — | Path to the Jinja2 prompt template; mutually exclusive with `prompt_text` and `messages` |
+| `prompt_text` | string | One of `prompt`, `prompt_text`, or `messages` | — | Inline Jinja2 prompt template; mutually exclusive with `prompt` and `messages` |
+| `messages` | list | One of `prompt`, `prompt_text`, or `messages` | — | Ordered multi-turn conversation items (`role`, `content` or `template`) |
+| `turns` | list | No | `[]` | Scripted user follow-up turns (`role: user`, `content` or `template`) |
+| `variables` | dict | No | `{}` | Key-value pairs passed to templates |
 | `request_envelope` | object | No | — | Declared `system`, `tools` and `retrieval_context` for provenance hashing only; see [baselines](baselines.md#request-envelopes) |
 | `assertions` | list | No | `[]` | Deterministic behavioral contracts |
 | `thresholds` | dict | No | `{}` | `latency_ms` and `cost_usd` limits; unknown cost cannot satisfy a limit |
 | `output` | object | No | `{format: text}` | `format: json` adds a JSON-validity contract |
 | `evaluators` | list | No | `[]` | Nonempty lists are rejected; semantic/judge evaluators are not implemented |
 
-Exactly one of `prompt` or `prompt_text` must be provided for each test. Inline templates use the
-same variable rendering and provenance hashing as file-backed prompts.
+Exactly one of `prompt`, `prompt_text`, or `messages` must be provided for each test. Inline `prompt_text` templates use the same variable rendering and provenance hashing as file-backed prompts.
+
+#### Multi-Turn Conversations (`messages` and `turns`)
+
+Instead of a single `prompt` template, a test case in `version: 2` can define an ordered `messages` array (`system`, `user`, `assistant`) and optional scripted follow-up user replies in `turns`. Each message or turn accepts either inline `content` or a relative `template` path, with strict Jinja2 variable checking before any provider call.
+
+- `prompt`, `prompt_text`, and `messages` are mutually exclusive.
+- Leading `system` messages are allowed only at the start of `messages`, followed by alternating `user` / `assistant` turns ending on `user`.
+- `turns` define follow-up `user` messages executed sequentially with the prior assistant response appended to history. Remaining turns abort early on `fail`-severity assertion violations or `ProviderError`.
+- Canonical `input_hash` provenance hashes the ordered rendered `messages` (and `turns`) without storing raw conversation text in `.promptdrift/history.sqlite3` or `.promptdrift/snapshots/`.
+
+```yaml
+tests:
+  - id: onboarding_flow
+    messages:
+      - role: system
+        content: "You are an onboarding assistant for {{ product }}."
+      - role: user
+        content: "How do I start?"
+    turns:
+      - role: user
+        content: "How do I invite teammates?"
+    variables:
+      product: Acme
+    assertions:
+      - type: contains
+        value: "start"
+        turn: 1
+      - type: contains
+        value: "invite"
+        turn: 2
+      - type: not_contains
+        value: "guaranteed"
+        turn: all_turns
+```
 
 ### Assertion
 
@@ -139,6 +174,7 @@ same variable rendering and provenance hashing as file-backed prompts.
 | `schema` | dict | `json_schema` only | — | JSON Schema object |
 | `name` | string | No | type name | Human-readable label in reports |
 | `severity` | string | No | `"fail"` | `"fail"` or `"warn"` |
+| `turn` | int \| `"all_turns"` | No | final turn | Scope evaluation to assistant turn `1..N` or `"all_turns"` |
 
 ## Path Resolution
 

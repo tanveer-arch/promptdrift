@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from promptdrift import __version__
-from promptdrift.models import Config, TestCase
+from promptdrift.models import Config, TestCase, TestRun
 from promptdrift.models.provenance import Provenance
 from promptdrift.models.result import ModelResponse
 from promptdrift.models.test import RequestEnvelope
+from promptdrift.templates import RenderedInputs
 
 ENVELOPE_COMPONENTS = ("system", "tools", "retrieval_context", "uncaptured")
 # Exact matches after lowercasing and removing "-"/"_"; substrings would catch e.g. max_tokens.
@@ -70,7 +72,42 @@ def envelope_hashes(envelope: RequestEnvelope | None) -> dict[str, str] | None:
     return {component: digest(data[component]) for component in ENVELOPE_COMPONENTS}
 
 
-def fingerprint(config: Config, test: TestCase, prompt: str) -> Provenance:
+def hash_output(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def compute_run_output_hash(run: TestRun) -> str:
+    if len(run.turns) > 1:
+        return digest([turn.output_hash for turn in run.turns])
+    return hash_output(run.output)
+
+
+def canonical_input_value(
+    rendered_input: str | list[dict[str, str]] | RenderedInputs,
+    turns: Sequence[dict[str, str]] = (),
+) -> Any:
+    if isinstance(rendered_input, RenderedInputs):
+        base: str | list[dict[str, str]] = (
+            rendered_input.messages
+            if rendered_input.messages is not None
+            else (rendered_input.prompt or "")
+        )
+        follow_ups = list(rendered_input.turns)
+    else:
+        base = rendered_input
+        follow_ups = list(turns)
+    if not follow_ups:
+        return base
+    initial_messages = base if isinstance(base, list) else [{"role": "user", "content": base}]
+    return {"messages": initial_messages, "turns": follow_ups}
+
+
+def fingerprint(
+    config: Config,
+    test: TestCase,
+    rendered_input: str | list[dict[str, str]] | RenderedInputs,
+    turns: Sequence[dict[str, str]] = (),
+) -> Provenance:
     default_url = {
         "openai": "https://api.openai.com/v1",
         "anthropic": "https://api.anthropic.com/v1",
@@ -79,7 +116,7 @@ def fingerprint(config: Config, test: TestCase, prompt: str) -> Provenance:
         "mock": "",
     }[config.provider.type]
     return Provenance(
-        input_hash=digest(prompt),
+        input_hash=digest(canonical_input_value(rendered_input, turns)),
         configuration_hash=digest(config.defaults.model_dump(mode="json")),
         contract_hash=digest(
             {
@@ -100,12 +137,20 @@ def fingerprint(config: Config, test: TestCase, prompt: str) -> Provenance:
     )
 
 
-def with_response(provenance: Provenance, response: ModelResponse) -> Provenance:
+def _collapse_optional(values: Sequence[str | None]) -> str | None:
+    present = [value for value in values if value]
+    if not present:
+        return None
+    return present[0] if len(set(present)) == 1 else ",".join(present)
+
+
+def with_response(
+    provenance: Provenance, response: ModelResponse | Sequence[ModelResponse]
+) -> Provenance:
+    responses = [response] if isinstance(response, ModelResponse) else list(response)
+    resolved_model = _collapse_optional([item.resolved_model for item in responses])
+    system_fingerprint = _collapse_optional([item.system_fingerprint for item in responses])
     result = provenance.model_copy()
-    result.response_model_hash = (
-        digest(response.resolved_model) if response.resolved_model else None
-    )
-    result.system_fingerprint_hash = (
-        digest(response.system_fingerprint) if response.system_fingerprint else None
-    )
+    result.response_model_hash = digest(resolved_model) if resolved_model else None
+    result.system_fingerprint_hash = digest(system_fingerprint) if system_fingerprint else None
     return result

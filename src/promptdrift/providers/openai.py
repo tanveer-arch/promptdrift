@@ -11,7 +11,7 @@ import httpx
 from promptdrift.errors import ProviderAuthError
 from promptdrift.models.result import ModelResponse
 
-from .base import Provider
+from .base import Provider, validate_messages_payload
 from .resilience import RequestBudget, ResilienceExecutor
 
 
@@ -34,6 +34,20 @@ class OpenAIProvider(Provider):
         )
 
     def complete(self, prompt: str, *, temperature: float, max_output_tokens: int) -> ModelResponse:
+        return self.complete_messages(
+            [{"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+        )
+
+    def complete_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_output_tokens: int,
+    ) -> ModelResponse:
+        normalized = validate_messages_payload(messages, "OpenAI")
         env_name = self.config.api_key_env or "OPENAI_API_KEY"
         api_key = os.environ.get(env_name)
         if not api_key:
@@ -49,7 +63,7 @@ class OpenAIProvider(Provider):
                 headers={"Authorization": f"Bearer {api_key}"},
                 json={
                     "model": self.config.model,
-                    "messages": [{"role": "user", "content": prompt}],
+                    "messages": normalized,
                     "temperature": temperature,
                     "max_tokens": max_output_tokens,
                 },
@@ -80,6 +94,20 @@ class OpenAIProvider(Provider):
     async def acomplete(
         self, prompt: str, *, temperature: float, max_output_tokens: int
     ) -> ModelResponse:
+        return await self.acomplete_messages(
+            [{"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+        )
+
+    async def acomplete_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_output_tokens: int,
+    ) -> ModelResponse:
+        normalized = validate_messages_payload(messages, "OpenAI")
         env_name = self.config.api_key_env or "OPENAI_API_KEY"
         api_key = os.environ.get(env_name)
         if not api_key:
@@ -96,7 +124,7 @@ class OpenAIProvider(Provider):
                     headers={"Authorization": f"Bearer {api_key}"},
                     json={
                         "model": self.config.model,
-                        "messages": [{"role": "user", "content": prompt}],
+                        "messages": normalized,
                         "temperature": temperature,
                         "max_tokens": max_output_tokens,
                     },

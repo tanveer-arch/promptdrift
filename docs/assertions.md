@@ -2,7 +2,7 @@
 
 Assertions are deterministic behavioral contracts that define what the LLM output **must** or **must not** do. Unlike cosmetic diffs, assertions only fail when a meaningful behavioral requirement is violated.
 
-Every assertion accepts an optional `severity` field: `"fail"` (default, blocks CI) or `"warn"` (reported but non-blocking).
+Every assertion accepts an optional `severity` field: `"fail"` (default, blocks CI) or `"warn"` (reported but non-blocking), and an optional `turn` field (`1`, `2`, ..., or `"all_turns"`) to scope evaluation in multi-turn conversations.
 
 ## Text Assertions
 
