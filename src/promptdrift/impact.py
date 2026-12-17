@@ -45,6 +45,7 @@ class ImpactRadiusReport(BaseModel):
     new_scenarios: int
     missing_scenarios: int
     not_evaluated: int = 0
+    missing_tests_policy: Literal["warn", "fail"] | None = None
     impact_radius_percentage: float
     latency_pct_change: float = 0.0
     cost_pct_change: float = 0.0
@@ -146,6 +147,7 @@ def calculate_impact_radius(
     skipped_ids: set[str] | None = None,
     current_git_sha: str | None = None,
     current_prompt_hash: str | None = None,
+    missing_tests_policy: Literal["warn", "fail"] | None = None,
 ) -> ImpactRadiusReport:
     scenario_metadata = scenario_metadata or {}
     skipped_ids = skipped_ids or set()
@@ -240,6 +242,7 @@ def calculate_impact_radius(
         new_scenarios=counts["NEW"],
         missing_scenarios=counts["MISSING"],
         not_evaluated=counts["NOT_EVALUATED"],
+        missing_tests_policy=missing_tests_policy,
         impact_radius_percentage=impact_pct,
         latency_pct_change=lat_pct,
         cost_pct_change=cost_pct,

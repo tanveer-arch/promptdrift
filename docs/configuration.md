@@ -70,7 +70,7 @@ tests:
 | `scenarios` | object | No | default project library | Version 2: `{file: .promptdrift/scenarios.json}`; explicitly configured missing files are errors |
 | `project` | object | No | — | Optional `{name: my-project}` metadata |
 | `sources` | object | No | — | Legacy prompt-source metadata; does not automatically create tests |
-| `policy` | object | No | `{fail_on: [regression], warn_on: []}` | Only this supported PR-check policy is accepted |
+| `policy` | object | No | `{fail_on: [regression], warn_on: [], missing_tests: warn}` | PR-check policy; supports `missing_tests: warn` or `fail` while keeping `fail_on: [regression]` and `warn_on: []` |
 | `evaluation` | object | No | — | Semantic evaluation is unimplemented; `semantic.enabled: true` is rejected |
 
 ### Provider

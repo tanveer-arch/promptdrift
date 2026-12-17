@@ -42,7 +42,7 @@ The test runs normally against assertions. If it passes, the status is set to WA
 
 ### Can I use PromptDrift without a baseline?
 
-For `test` and `check`, yes: contracts can run without a baseline. **`monitor` requires a valid accepted baseline**, because its purpose is historical comparison. Empty suites are errors, not passing runs.
+For `test` and local onboarding with `check`, yes: contracts can run without a baseline. However, `check` enforces a valid baseline automatically in CI environments or when `--require-baseline` is passed, and **`monitor` always requires a valid accepted baseline** because its purpose is historical comparison. Empty suites are errors, not passing runs.
 
 ## Privacy and Security
 

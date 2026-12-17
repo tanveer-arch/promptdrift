@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 
 from rich.console import Console
 
+from promptdrift.impact import ImpactRadiusReport, ScenarioImpact
 from promptdrift.models import RegressionReport, TestRun
 from promptdrift.models.result import EvaluationResult
 from promptdrift.reports.junit import write_junit_xml
@@ -287,6 +288,152 @@ class TestJUnitReport:
         )
 
         assert "\x01" not in path.read_text(encoding="utf-8")
+
+    def test_missing_scenarios_warning_policy_records_properties_without_failure(self, tmp_path):
+        path = tmp_path / "junit-warn.xml"
+        report = make_report([make_test_run("keep")])
+        impact = ImpactRadiusReport(
+            total_scenarios=2,
+            regressed=0,
+            improved=0,
+            unchanged=1,
+            changed_but_valid=0,
+            new_scenarios=0,
+            missing_scenarios=1,
+            impact_radius_percentage=0.0,
+            scenarios=[
+                ScenarioImpact(
+                    scenario_id="keep",
+                    classification="UNCHANGED",
+                    baseline_status="PASS",
+                    current_status="PASS",
+                    output_changed=False,
+                ),
+                ScenarioImpact(
+                    scenario_id="deleted_case",
+                    classification="MISSING",
+                    baseline_status="PASS",
+                    current_status="MISSING",
+                    output_changed=True,
+                    details="Scenario present in baseline was omitted or deleted.",
+                ),
+            ],
+        )
+
+        write_junit_xml(report, path, impact=impact, missing_tests_policy="warn")
+
+        root = ET.parse(path).getroot()
+        suite = root.find("testsuite")
+        assert suite is not None
+        assert suite.attrib["tests"] == "1"
+        assert suite.attrib["failures"] == "0"
+        assert suite.find(".//failure") is None
+        props = {
+            p.attrib["name"]: p.attrib["value"] for p in suite.findall("./properties/property")
+        }
+        assert props["missing_scenarios"] == "1"
+        assert props["missing_tests_policy"] == "warn"
+        assert props["missing_scenario_ids"] == "deleted_case"
+
+    def test_missing_scenarios_fail_policy_emits_failing_testcases(self, tmp_path):
+        path = tmp_path / "junit-fail.xml"
+        report = make_report([make_test_run("keep")])
+        impact = ImpactRadiusReport(
+            total_scenarios=2,
+            regressed=0,
+            improved=0,
+            unchanged=1,
+            changed_but_valid=0,
+            new_scenarios=0,
+            missing_scenarios=1,
+            impact_radius_percentage=0.0,
+            scenarios=[
+                ScenarioImpact(
+                    scenario_id="keep",
+                    classification="UNCHANGED",
+                    baseline_status="PASS",
+                    current_status="PASS",
+                    output_changed=False,
+                ),
+                ScenarioImpact(
+                    scenario_id="deleted_case",
+                    classification="MISSING",
+                    baseline_status="PASS",
+                    current_status="MISSING",
+                    output_changed=True,
+                    details="Scenario present in baseline was omitted or deleted.",
+                ),
+            ],
+        )
+
+        write_junit_xml(report, path, impact=impact, missing_tests_policy="fail")
+
+        root = ET.parse(path).getroot()
+        suite = root.find("testsuite")
+        assert suite is not None
+        assert root.attrib["tests"] == "2"
+        assert root.attrib["failures"] == "1"
+        assert suite.attrib["tests"] == "2"
+        assert suite.attrib["failures"] == "1"
+        missing_case = suite.find("./testcase[@name='deleted_case']")
+        assert missing_case is not None
+        failure = missing_case.find("failure")
+        assert failure is not None
+        assert failure.attrib["type"] == "missing_test"
+        assert "omitted or deleted" in failure.attrib["message"]
+        assert "Policy: missing_tests=fail" in failure.text
+        props = {
+            p.attrib["name"]: p.attrib["value"] for p in suite.findall("./properties/property")
+        }
+        assert props["missing_scenarios"] == "1"
+        assert props["missing_tests_policy"] == "fail"
+        assert props["missing_scenario_ids"] == "deleted_case"
+
+    def test_missing_scenarios_unknown_policy_omits_policy_property_without_failure(self, tmp_path):
+        path = tmp_path / "junit-unknown.xml"
+        report = make_report([make_test_run("keep")])
+        impact = ImpactRadiusReport(
+            total_scenarios=2,
+            regressed=0,
+            improved=0,
+            unchanged=1,
+            changed_but_valid=0,
+            new_scenarios=0,
+            missing_scenarios=1,
+            impact_radius_percentage=0.0,
+            scenarios=[
+                ScenarioImpact(
+                    scenario_id="keep",
+                    classification="UNCHANGED",
+                    baseline_status="PASS",
+                    current_status="PASS",
+                    output_changed=False,
+                ),
+                ScenarioImpact(
+                    scenario_id="deleted_case",
+                    classification="MISSING",
+                    baseline_status="PASS",
+                    current_status="MISSING",
+                    output_changed=True,
+                    details="Scenario present in baseline was omitted or deleted.",
+                ),
+            ],
+        )
+
+        write_junit_xml(report, path, impact=impact)
+
+        root = ET.parse(path).getroot()
+        suite = root.find("testsuite")
+        assert suite is not None
+        assert suite.attrib["tests"] == "1"
+        assert suite.attrib["failures"] == "0"
+        assert suite.find(".//failure") is None
+        props = {
+            p.attrib["name"]: p.attrib["value"] for p in suite.findall("./properties/property")
+        }
+        assert props["missing_scenarios"] == "1"
+        assert props["missing_scenario_ids"] == "deleted_case"
+        assert "missing_tests_policy" not in props
 
 
 class TestTerminalFailureDiff:

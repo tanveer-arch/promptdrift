@@ -213,3 +213,38 @@ class TestStorageConfig:
         )
         with pytest.raises(ConfigError, match="extra_field"):
             load_config(path)
+
+
+class TestPolicyConfig:
+    def test_policy_defaults_missing_tests_to_warn(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            "policy:\n  fail_on: [regression]\n  warn_on: []\n"
+            "tests:\n  - id: a\n    prompt: a.txt\n"
+        )
+        config, _ = load_config(path)
+        assert config.policy is not None
+        assert config.policy.missing_tests == "warn"
+
+    @pytest.mark.parametrize("setting", ["warn", "fail"])
+    def test_policy_accepts_missing_tests_values(self, tmp_path, setting):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            f"policy:\n  missing_tests: {setting}\n"
+            "tests:\n  - id: a\n    prompt: a.txt\n"
+        )
+        config, _ = load_config(path)
+        assert config.policy is not None
+        assert config.policy.missing_tests == setting
+
+    def test_policy_rejects_invalid_missing_tests_value(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            "policy:\n  missing_tests: ignore\n"
+            "tests:\n  - id: a\n    prompt: a.txt\n"
+        )
+        with pytest.raises(ConfigError, match="missing_tests"):
+            load_config(path)

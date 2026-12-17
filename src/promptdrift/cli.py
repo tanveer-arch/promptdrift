@@ -360,6 +360,20 @@ def check(
         str | None,
         typer.Option("--base", help="Git base ref (e.g. origin/main) for selective check."),
     ] = None,
+    require_baseline: Annotated[
+        bool,
+        typer.Option(
+            "--require-baseline",
+            help="Fail if the baseline file is missing (enforced automatically in CI).",
+        ),
+    ] = False,
+    missing_tests: Annotated[
+        str | None,
+        typer.Option(
+            "--missing-tests",
+            help="Policy when baseline tests are missing from the suite: warn or fail.",
+        ),
+    ] = None,
     json_output: Annotated[
         bool, typer.Option("--json", help="Emit machine-readable JSON.")
     ] = False,
@@ -370,12 +384,31 @@ def check(
     ] = None,
 ) -> None:
     """Git-aware scenario execution and Impact Radius report."""
+    if missing_tests is not None and missing_tests not in ("warn", "fail"):
+        raise typer.BadParameter(
+            "Missing-tests policy must be either 'warn' or 'fail'.",
+            param_hint="--missing-tests",
+        )
     try:
         loaded, config_path = load_config(config)
-        report, impact = orchestrate_check(loaded, config_path, base_ref=base)
+        effective_missing_tests = missing_tests or (
+            getattr(loaded.policy, "missing_tests", "warn") if loaded.policy else "warn"
+        )
+        report, impact = orchestrate_check(
+            loaded,
+            config_path,
+            base_ref=base,
+            require_baseline=True if require_baseline else None,
+            missing_tests_policy=effective_missing_tests,
+        )
         record_report(report, store_raw_output=loaded.baseline.store_raw_output)
         if junit_xml is not None:
-            write_junit_xml(report, junit_xml, impact=impact)
+            write_junit_xml(
+                report,
+                junit_xml,
+                impact=impact,
+                missing_tests_policy=effective_missing_tests,
+            )
 
         if json_output:
             out_data = {
@@ -384,11 +417,17 @@ def check(
             }
             typer.echo(json.dumps(out_data, indent=2, default=str))
         else:
-            print_impact_report(impact, console)
+            print_impact_report(
+                impact,
+                console,
+                missing_tests_policy=effective_missing_tests,
+            )
 
-        # Policy evaluation: fail on regression
+        # Policy evaluation: fail on regression or configured missing tests
         fail_triggers = loaded.policy.fail_on if loaded.policy else ["regression"]
         if "regression" in fail_triggers and impact.regressed > 0:
+            raise typer.Exit(code=1)
+        if effective_missing_tests == "fail" and getattr(impact, "missing_scenarios", 0) > 0:
             raise typer.Exit(code=1)
         if report.counts["FAIL"]:
             raise typer.Exit(code=1)
@@ -469,7 +508,9 @@ def accept(
                     "Selective acceptance requires an existing baseline. Create a full reviewed baseline first."
                 )
             # Initial acceptance evaluates the full suite and records revision evidence.
-            report, impact = orchestrate_check(loaded, config_path, selective=False)
+            report, impact = orchestrate_check(
+                loaded, config_path, selective=False, require_baseline=False
+            )
             if report.counts["FAIL"] and not accept_regressions:
                 raise BaselineError(
                     "Refusing a failing baseline. Review failures or use --accept-regressions explicitly."
@@ -485,7 +526,9 @@ def accept(
             )
         else:
             # Evaluate the full suite; acceptance selection is independent of Git selection.
-            report, impact = orchestrate_check(loaded, config_path, selective=False)
+            report, impact = orchestrate_check(
+                loaded, config_path, selective=False, require_baseline=False
+            )
             current_baseline = load_baseline(path)
 
             new_baseline = selective_accept(

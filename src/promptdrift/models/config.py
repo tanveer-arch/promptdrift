@@ -117,6 +117,7 @@ class PolicyConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fail_on: list[str] = Field(default_factory=lambda: ["regression"])
     warn_on: list[str] = Field(default_factory=list)
+    missing_tests: Literal["warn", "fail"] = "warn"
 
 
 class Config(BaseModel):

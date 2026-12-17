@@ -147,7 +147,13 @@ def safe_markdown(value: object) -> str:
     return value.replace("@", "@\u200b")
 
 
-def summary(data: dict, mode: str, code: int) -> str:
+def summary(
+    data: dict,
+    mode: str,
+    code: int,
+    *,
+    missing_tests_policy: str | None = None,
+) -> str:
     lines = [f"## PromptDrift {mode if mode in ('check', 'monitor') else 'run'}", ""]
     if "error" in data:
         lines += [f"Run failed (exit code {code}). No valid evaluation report is available."]
@@ -181,8 +187,54 @@ def summary(data: dict, mode: str, code: int) -> str:
         lines += ["", "Diagnoses are evidence labels, not proof of a provider-side model change."]
     else:
         impact = data["impact"]
+        raw_policy = missing_tests_policy or impact.get("missing_tests_policy")
+        effective_policy = raw_policy if raw_policy in ("warn", "fail") else None
+        report_data = data.get("report")
+        report_tests = report_data.get("tests", []) if isinstance(report_data, dict) else []
+        has_failed_tests = isinstance(report_tests, list) and any(
+            isinstance(case, dict) and case.get("status") == "FAIL" for case in report_tests
+        )
+        regressed_count = impact.get("regressed", 0)
+        missing_count = impact.get("missing_scenarios", 0)
+        has_regressed = type(regressed_count) in (int, float) and regressed_count > 0
+        has_missing = type(missing_count) in (int, float) and missing_count > 0
+        if code:
+            if effective_policy == "fail" and has_missing:
+                if has_regressed or has_failed_tests:
+                    headline = (
+                        "Check failed: test failure(s) and missing baseline test(s) detected "
+                        "(missing_tests policy: fail)."
+                    )
+                else:
+                    headline = "Check failed: baseline test(s) missing from active suite (missing_tests policy: fail)."
+            elif has_regressed and has_missing and effective_policy == "warn":
+                headline = (
+                    "Check failed: behavioral regression(s) detected "
+                    "(warning: baseline test(s) missing from active suite)."
+                )
+            elif has_regressed:
+                headline = "Check failed: behavioral regression(s) detected."
+            elif has_failed_tests and has_missing and effective_policy == "warn":
+                headline = (
+                    "Check failed: contract failure(s) detected "
+                    "(warning: baseline test(s) missing from active suite)."
+                )
+            elif has_failed_tests:
+                headline = "Check failed: contract failure(s) detected."
+            elif has_missing and effective_policy is None:
+                headline = "Check failed (baseline test(s) missing from active suite)."
+            else:
+                headline = "Check failed."
+        elif has_missing:
+            if effective_policy == "warn":
+                headline = "No behavioral regressions detected (warning: baseline test(s) missing from active suite)."
+            else:
+                headline = "No behavioral regressions detected (baseline test(s) missing from active suite)."
+        else:
+            headline = "No behavioral regressions detected."
+
         lines += [
-            "Check failed." if code else "No behavioral regressions detected.",
+            headline,
             "",
             "| Metric | Value |",
             "| --- | ---: |",
@@ -193,6 +245,7 @@ def summary(data: dict, mode: str, code: int) -> str:
             "improved",
             "unchanged",
             "changed_but_valid",
+            "missing_scenarios",
             "not_evaluated",
             "impact_radius_percentage",
             "latency_pct_change",
@@ -203,13 +256,29 @@ def summary(data: dict, mode: str, code: int) -> str:
             if type(value) not in (int, float):
                 value = "unavailable"
             lines.append(f"| {key.replace('_', ' ').capitalize()} | {value} |")
-        regressions = impact.get("scenarios", [])
-        if isinstance(regressions, list):
-            for case in regressions[:50]:
-                if isinstance(case, dict) and case.get("classification") == "REGRESSED":
-                    lines.append(
-                        f"- {safe_markdown(case.get('scenario_id', 'unnamed'))}: REGRESSED"
-                    )
+        scenarios = impact.get("scenarios", [])
+        if isinstance(scenarios, list):
+            regressed_cases = [
+                case
+                for case in scenarios
+                if isinstance(case, dict) and case.get("classification") == "REGRESSED"
+            ]
+            missing_cases = [
+                case
+                for case in scenarios
+                if isinstance(case, dict) and case.get("classification") == "MISSING"
+            ]
+            for case in regressed_cases[:50]:
+                lines.append(f"- {safe_markdown(case.get('scenario_id', 'unnamed'))}: REGRESSED")
+            if missing_cases:
+                if effective_policy == "fail":
+                    label = "Missing Tests (Policy Failure)"
+                elif effective_policy == "warn":
+                    label = "Missing Tests (Warning)"
+                else:
+                    label = "MISSING"
+                for case in missing_cases[:50]:
+                    lines.append(f"- {safe_markdown(case.get('scenario_id', 'unnamed'))}: {label}")
     return "\n".join(lines) + "\n"
 
 

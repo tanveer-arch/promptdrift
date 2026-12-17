@@ -300,7 +300,21 @@ class TestVersionCommand:
 
 
 class TestNewLifecycleCommands:
-    def test_capture_learn_promote_check(self, tmp_path):
+    def _clear_ci_env(self, monkeypatch):
+        for var in (
+            "CI",
+            "GITHUB_ACTIONS",
+            "GITLAB_CI",
+            "CIRCLECI",
+            "TRAVIS",
+            "BUILDKITE",
+            "TF_BUILD",
+            "JENKINS_URL",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+    def test_capture_learn_promote_check(self, tmp_path, monkeypatch):
+        self._clear_ci_env(monkeypatch)
         runner.invoke(app, ["init", "--directory", str(tmp_path)])
 
         # 1. Capture interaction
@@ -352,6 +366,7 @@ class TestNewLifecycleCommands:
         assert res_purge.exit_code == 0
 
     def test_lifecycle_on_non_utf_console(self, tmp_path, monkeypatch):
+        self._clear_ci_env(monkeypatch)
         stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
         monkeypatch.setattr(cli, "console", Console(file=stream, color_system=None))
 

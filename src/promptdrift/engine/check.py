@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Literal
 
 from promptdrift.engine.baseline import load_baseline
 from promptdrift.engine.runner import run_suite
@@ -10,11 +12,30 @@ from promptdrift.engine.suite import (  # noqa: F401 (public compatibility)
     resolve_suite,
     scenario_to_test_case,
 )
-from promptdrift.errors import ConfigError
+from promptdrift.errors import BaselineError, ConfigError
 from promptdrift.git import GitContext
 from promptdrift.impact import ImpactRadiusReport, calculate_impact_radius
 from promptdrift.models import Config, RegressionReport, TestCase
 from promptdrift.storage.snapshots import save_snapshot, snapshot_from_report
+
+_TRUTHY_CI_VALUES = frozenset({"1", "true", "yes"})
+_CI_BOOLEAN_VARS = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "TRAVIS",
+    "BUILDKITE",
+    "TF_BUILD",
+)
+
+
+def is_ci_environment() -> bool:
+    """Return True when running inside a recognized CI environment."""
+    for name in _CI_BOOLEAN_VARS:
+        if os.environ.get(name, "").strip().lower() in _TRUTHY_CI_VALUES:
+            return True
+    return bool(os.environ.get("JENKINS_URL", "").strip())
 
 
 def orchestrate_check(
@@ -24,6 +45,8 @@ def orchestrate_check(
     base_ref: str | None = None,
     scenario_file: Path | None = None,
     selective: bool = True,
+    require_baseline: bool | None = None,
+    missing_tests_policy: Literal["warn", "fail"] | None = None,
 ) -> tuple[RegressionReport, ImpactRadiusReport]:
     if base_ref and base_ref.startswith("-"):
         raise ConfigError("Git base refs must not start with '-'.")
@@ -35,7 +58,21 @@ def orchestrate_check(
 
     # Validate the baseline before making potentially billable provider calls.
     baseline_path = config.resolve_path(config_path, config.baseline.path)
-    baseline = load_baseline(baseline_path) if baseline_path.exists() else None
+    strict_baseline = is_ci_environment() if require_baseline is None else require_baseline
+    if strict_baseline:
+        try:
+            baseline = load_baseline(baseline_path)
+        except BaselineError as exc:
+            if not baseline_path.is_file():
+                reason = (
+                    "Strict baseline validation is enabled (--require-baseline)."
+                    if require_baseline
+                    else "Strict baseline validation is enforced in CI environments."
+                )
+                raise BaselineError(f"{exc} {reason}") from exc
+            raise
+    else:
+        baseline = load_baseline(baseline_path) if baseline_path.exists() else None
 
     # Selective scenario execution if git changed files are available
     selected_tests = tests
@@ -70,6 +107,9 @@ def orchestrate_check(
     ]
     current_prompt_hash = git.compute_prompt_hash(prompt_paths)
 
+    resolved_missing_tests_policy: Literal["warn", "fail"] = missing_tests_policy or (
+        config.policy.missing_tests if config.policy else "warn"
+    )
     impact = calculate_impact_radius(
         report,
         baseline,
@@ -77,6 +117,7 @@ def orchestrate_check(
         skipped_ids=skipped_ids,
         current_git_sha=current_git_sha,
         current_prompt_hash=current_prompt_hash,
+        missing_tests_policy=resolved_missing_tests_policy,
     )
     active_config, _ = resolve_suite(config, config_path, scenario_file)
     save_snapshot(
