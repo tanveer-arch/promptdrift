@@ -83,6 +83,22 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             if found is None
             else f"Accepted text appears in the output: {found!r}.",
         )
+    if kind in {"starts_with", "ends_with"}:
+        affix = str(value)
+        is_prefix = kind == "starts_with"
+        passed = text.startswith(affix) if is_prefix else text.endswith(affix)
+        verb_pass, verb_fail = (
+            ("starts with", "start with") if is_prefix else ("ends with", "end with")
+        )
+        return _result(
+            assertion,
+            passed,
+            value,
+            text,
+            f"Output {verb_pass} {affix!r}."
+            if passed
+            else f"Output does not {verb_fail} {affix!r}.",
+        )
     if kind in {"regex", "not_regex"}:
         try:
             matched = re.search(str(value), text) is not None

@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from promptdrift.evaluators import evaluate_assertion
 from promptdrift.models.result import ModelResponse
-from promptdrift.models.test import Assertion
+from promptdrift.models.test import ASSERTION_TYPES, Assertion
 
 
 def response(text="hello world", latency_ms=12, output_tokens=2, cost=0.001):
@@ -152,6 +152,198 @@ class TestContainsAny:
     def test_rejects_value_that_is_not_a_list_of_strings(self, value):
         with pytest.raises(ValidationError, match="require a list of strings"):
             Assertion(type="contains_any", value=value)
+
+
+# --- starts_with ---
+
+
+class TestStartsWith:
+    def test_registered_in_assertion_types(self):
+        assert "starts_with" in ASSERTION_TYPES
+
+    def test_passes_on_matching_prefix(self):
+        result = evaluate_assertion(Assertion(type="starts_with", value="hello"), response())
+        assert result.passed
+        assert result.assertion == "starts_with"
+        assert result.reason == "Output starts with 'hello'."
+
+    def test_passes_on_exact_match(self):
+        result = evaluate_assertion(Assertion(type="starts_with", value="hello world"), response())
+        assert result.passed
+
+    def test_fails_when_prefix_absent(self):
+        result = evaluate_assertion(Assertion(type="starts_with", value="goodbye"), response())
+        assert not result.passed
+        assert result.reason == "Output does not start with 'goodbye'."
+
+    @pytest.mark.parametrize("prefix", ["lo wo", "world"])
+    def test_fails_when_only_later_in_output(self, prefix):
+        result = evaluate_assertion(Assertion(type="starts_with", value=prefix), response())
+        assert not result.passed
+
+    def test_is_case_sensitive(self):
+        result = evaluate_assertion(Assertion(type="starts_with", value="Hello"), response())
+        assert not result.passed
+
+    def test_empty_output_fails_non_empty_prefix(self):
+        result = evaluate_assertion(Assertion(type="starts_with", value="hello"), response(""))
+        assert not result.passed
+
+    @pytest.mark.parametrize("output", ["hello world", ""])
+    def test_empty_prefix_passes(self, output):
+        result = evaluate_assertion(Assertion(type="starts_with", value=""), response(output))
+        assert result.passed
+
+    @pytest.mark.parametrize(
+        ("prefix", "output"),
+        [
+            ("<json>", '<json>{"ok": true}</json>'),
+            ("\n", "\nleading newline"),
+            ("```json\n", '```json\n{"a": 1}\n```'),
+            ("日本語", "日本語のテキスト"),
+            ("^[a-z]+.*", "^[a-z]+.* literal prefix"),
+        ],
+    )
+    def test_special_characters_and_regex_metachars(self, prefix, output):
+        result = evaluate_assertion(Assertion(type="starts_with", value=prefix), response(output))
+        assert result.passed
+
+    @pytest.mark.parametrize(
+        ("value", "output", "expected_pass"),
+        [
+            (0, "0 errors", True),
+            (123, "123 items", True),
+            (123, "items 123", False),
+            (3.14, "3.14159", True),
+        ],
+    )
+    def test_numeric_values_cast_cleanly(self, value, output, expected_pass):
+        result = evaluate_assertion(Assertion(type="starts_with", value=value), response(output))
+        assert result.passed is expected_pass
+
+    def test_requires_a_value(self):
+        with pytest.raises(ValidationError, match="require a value"):
+            Assertion(type="starts_with")
+        with pytest.raises(ValidationError, match="require a value"):
+            Assertion(type="starts_with", value=None)
+
+    @pytest.mark.parametrize(
+        "value",
+        [True, False, ["hello"], {"prefix": "hello"}, float("nan"), float("inf")],
+    )
+    def test_rejects_invalid_value_types(self, value):
+        with pytest.raises(ValidationError):
+            Assertion(type="starts_with", value=value)
+
+    def test_warn_severity_and_custom_name(self):
+        result = evaluate_assertion(
+            Assertion(
+                type="starts_with",
+                value="Assistant: ",
+                severity="warn",
+                name="assistant_prefix",
+            ),
+            response("User: hello"),
+        )
+        assert not result.passed
+        assert result.severity == "warn"
+        assert result.assertion == "assistant_prefix"
+
+
+# --- ends_with ---
+
+
+class TestEndsWith:
+    def test_registered_in_assertion_types(self):
+        assert "ends_with" in ASSERTION_TYPES
+
+    def test_passes_on_matching_suffix(self):
+        result = evaluate_assertion(Assertion(type="ends_with", value="world"), response())
+        assert result.passed
+        assert result.assertion == "ends_with"
+        assert result.reason == "Output ends with 'world'."
+
+    def test_passes_on_exact_match(self):
+        result = evaluate_assertion(Assertion(type="ends_with", value="hello world"), response())
+        assert result.passed
+
+    def test_fails_when_suffix_absent(self):
+        result = evaluate_assertion(Assertion(type="ends_with", value="goodbye"), response())
+        assert not result.passed
+        assert result.reason == "Output does not end with 'goodbye'."
+
+    @pytest.mark.parametrize("suffix", ["lo wo", "hello"])
+    def test_fails_when_only_earlier_in_output(self, suffix):
+        result = evaluate_assertion(Assertion(type="ends_with", value=suffix), response())
+        assert not result.passed
+
+    def test_is_case_sensitive(self):
+        result = evaluate_assertion(Assertion(type="ends_with", value="WORLD"), response())
+        assert not result.passed
+
+    def test_empty_output_fails_non_empty_suffix(self):
+        result = evaluate_assertion(Assertion(type="ends_with", value="."), response(""))
+        assert not result.passed
+
+    @pytest.mark.parametrize("output", ["hello world", ""])
+    def test_empty_suffix_passes(self, output):
+        result = evaluate_assertion(Assertion(type="ends_with", value=""), response(output))
+        assert result.passed
+
+    @pytest.mark.parametrize(
+        ("suffix", "output"),
+        [
+            ("\n", "line one\n"),
+            ("```", '```json\n{"a": 1}\n```'),
+            ("</json>", "<json>{}</json>"),
+            ("日本語", "Welcome to 日本語"),
+            ("(\\d+)$", "literal (\\d+)$"),
+        ],
+    )
+    def test_special_characters_and_regex_metachars(self, suffix, output):
+        result = evaluate_assertion(Assertion(type="ends_with", value=suffix), response(output))
+        assert result.passed
+
+    @pytest.mark.parametrize(
+        ("value", "output", "expected_pass"),
+        [
+            (0, "exit code 0", True),
+            (123, "code 123", True),
+            (123, "123 code", False),
+            (0.5, "ratio 0.5", True),
+        ],
+    )
+    def test_numeric_values_cast_cleanly(self, value, output, expected_pass):
+        result = evaluate_assertion(Assertion(type="ends_with", value=value), response(output))
+        assert result.passed is expected_pass
+
+    def test_requires_a_value(self):
+        with pytest.raises(ValidationError, match="require a value"):
+            Assertion(type="ends_with")
+        with pytest.raises(ValidationError, match="require a value"):
+            Assertion(type="ends_with", value=None)
+
+    @pytest.mark.parametrize(
+        "value",
+        [True, False, ["world"], {"suffix": "world"}, float("nan"), float("inf")],
+    )
+    def test_rejects_invalid_value_types(self, value):
+        with pytest.raises(ValidationError):
+            Assertion(type="ends_with", value=value)
+
+    def test_warn_severity_and_custom_name(self):
+        result = evaluate_assertion(
+            Assertion(
+                type="ends_with",
+                value=".",
+                severity="warn",
+                name="trailing_period",
+            ),
+            response("no period"),
+        )
+        assert not result.passed
+        assert result.severity == "warn"
+        assert result.assertion == "trailing_period"
 
 
 # --- regex ---
