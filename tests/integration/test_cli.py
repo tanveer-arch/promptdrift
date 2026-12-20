@@ -292,6 +292,71 @@ class TestMonitorCommand:
         assert result.exit_code == 0, result.output
 
 
+class TestRequestBudgetCli:
+    def _write_config(self, tmp_path: Path, *, request_budget: int, tests: int = 1) -> Path:
+        lines = [
+            "version: 1",
+            "provider:",
+            "  type: mock",
+            f"  request_budget: {request_budget}",
+            "tests:",
+        ]
+        for index in range(tests):
+            lines.extend(
+                [
+                    f"  - id: t{index}",
+                    '    prompt_text: "Hello {{ name }}"',
+                    "    variables:",
+                    f"      name: N{index}",
+                ]
+            )
+        config_path = tmp_path / "promptdrift.yaml"
+        config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return config_path
+
+    def test_monitor_budget_exceeded_is_actionable(self, tmp_path):
+        config_path = self._write_config(tmp_path, request_budget=1)
+        baseline = runner.invoke(app, ["baseline", "--config", str(config_path)])
+        assert baseline.exit_code == 0, baseline.output
+
+        result = runner.invoke(
+            app,
+            ["monitor", "--config", str(config_path), "--samples", "3", "--no-history"],
+        )
+
+        assert result.exit_code == 3
+        assert "Planned requests (3) exceed request budget (1)" in result.output
+        assert "provider.resilience.request_budget" in result.output
+        assert "Monitoring could not start" not in result.output
+
+    def test_monitor_budget_exceeded_json_has_actionable_message(self, tmp_path):
+        config_path = self._write_config(tmp_path, request_budget=1)
+        baseline = runner.invoke(app, ["baseline", "--config", str(config_path)])
+        assert baseline.exit_code == 0, baseline.output
+
+        result = runner.invoke(
+            app,
+            ["monitor", "--config", str(config_path), "--samples", "3", "--json"],
+        )
+
+        assert result.exit_code == 3
+        data = json.loads(result.output)
+        assert data["error"]["type"] == "ProviderBudgetExceededError"
+        assert data["exit_code"] == 3
+        assert "Planned requests (3) exceed request budget (1)" in data["error"]["message"]
+        assert "Increase provider.resilience.request_budget" in data["error"]["message"]
+
+    def test_baseline_samples_share_one_request_budget(self, tmp_path):
+        config_path = self._write_config(tmp_path, request_budget=3, tests=2)
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "2"])
+
+        assert result.exit_code == 3
+        assert "Planned requests (2) exceed request budget (1)" in result.output
+        assert "provider.resilience.request_budget" in result.output
+        assert not (tmp_path / "promptdrift.baseline.json").exists()
+
+
 class TestVersionCommand:
     def test_prints_version(self):
         result = runner.invoke(app, ["version"])

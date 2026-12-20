@@ -26,6 +26,7 @@ from .errors import (
     ConfigError,
     EvaluationError,
     PromptDriftError,
+    ProviderBudgetExceededError,
     ProviderError,
     TemplateError,
 )
@@ -79,7 +80,13 @@ def _exit_error(error: Exception, verbose: bool = False) -> None:
     raise typer.Exit(code=code)
 
 
-def _run(config: Path | str, with_baseline: bool, verbose: bool):
+def _run(
+    config: Path | str,
+    with_baseline: bool,
+    verbose: bool,
+    *,
+    budget=None,
+):
     try:
         loaded, config_path = load_config(config)
         loaded, _ = resolve_suite(loaded, config_path)
@@ -87,7 +94,7 @@ def _run(config: Path | str, with_baseline: bool, verbose: bool):
         previous = (
             load_baseline(baseline_path) if with_baseline and baseline_path.exists() else None
         )
-        report = run_suite(loaded, config_path)
+        report = run_suite(loaded, config_path, budget=budget)
         if previous is not None:
             report = compare_to_baseline(report, previous)
             report.baseline_path = str(baseline_path)
@@ -601,12 +608,16 @@ def baseline(
         _exit_error(error, verbose)
         return
 
+    from .providers import RequestBudget
+
+    request_budget = loaded.provider.resilience.request_budget
+    shared_budget = RequestBudget(request_budget) if request_budget is not None else None
     runs_by_test: dict[str, list[TestRun]] = {}
     primary_report = None
     target_path = None
 
     for _ in range(samples):
-        result = _run(config, with_baseline=False, verbose=verbose)
+        result = _run(config, with_baseline=False, verbose=verbose, budget=shared_budget)
         if not result:
             return
         loaded, config_path, report = result
@@ -861,8 +872,13 @@ def monitor(
                 report.warnings.append(str(error))
     except (PromptDriftError, OSError, ValueError) as error:
         code = 3 if isinstance(error, ProviderError) else 2
+        # Budget errors contain only limits and counts, so they are safe and actionable.
         # Config/parser errors can contain private YAML values. Do not publish them in CI JSON.
-        message = "Monitoring could not start. Check configuration, baseline and prompt files locally with 'promptdrift doctor'."
+        message = (
+            str(error)
+            if isinstance(error, ProviderBudgetExceededError)
+            else "Monitoring could not start. Check configuration, baseline and prompt files locally with 'promptdrift doctor'."
+        )
         if json_output:
             typer.echo(
                 json.dumps(

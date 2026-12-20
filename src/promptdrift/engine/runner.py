@@ -13,6 +13,7 @@ from promptdrift.models import Config, RegressionReport, TestRun
 from promptdrift.models.result import EvaluationResult, ModelResponse
 from promptdrift.models.test import TestCase
 from promptdrift.providers import RequestBudget, create_provider
+from promptdrift.providers.resilience import REQUEST_BUDGET_REMEDY
 from promptdrift.templates import render_prompt, render_prompt_text
 
 
@@ -134,7 +135,9 @@ def _execute_test(config: Config, provider, test: TestCase, prompt: str) -> Test
     )
 
 
-def run_suite(config: Config, config_path: Path) -> RegressionReport:
+def run_suite(
+    config: Config, config_path: Path, *, budget: RequestBudget | None = None
+) -> RegressionReport:
     start = time.perf_counter()
     prepared: list[tuple[TestCase, str]] = []
     for test in config.tests:
@@ -145,11 +148,14 @@ def run_suite(config: Config, config_path: Path) -> RegressionReport:
             prompt = render_prompt(config.resolve_path(config_path, test.prompt), test.variables)
         prepared.append((test, prompt))
     request_budget = config.provider.resilience.request_budget
-    if request_budget is not None and len(prepared) > request_budget:
-        raise ProviderBudgetExceededError(
-            f"Planned requests ({len(prepared)}) exceed request budget ({request_budget})"
-        )
-    budget = RequestBudget(request_budget) if request_budget is not None else None
+    if budget is None and request_budget is not None:
+        budget = RequestBudget(request_budget)
+    if budget is not None and budget.remaining is not None:
+        if len(prepared) > budget.remaining:
+            raise ProviderBudgetExceededError(
+                f"Planned requests ({len(prepared)}) exceed request budget "
+                f"({budget.remaining}). {REQUEST_BUDGET_REMEDY}"
+            )
     provider = (
         create_provider(config.provider, budget=budget)
         if budget is not None

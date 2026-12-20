@@ -153,6 +153,11 @@ def classify_error(
     )
 
 
+REQUEST_BUDGET_REMEDY = (
+    "Increase provider.resilience.request_budget or reduce tests, samples, or max_retries."
+)
+
+
 class RequestBudget:
     """Thread-safe shared budget tracking every outbound provider attempt, including retries."""
 
@@ -179,8 +184,7 @@ class RequestBudget:
         retry_note = " (exhausted during retries)" if is_retry else ""
         return ProviderBudgetExceededError(
             f"Request budget of {self.limit} exhausted after {self._used} provider "
-            f"attempts{retry_note}. Increase provider.resilience.request_budget or "
-            "reduce max_retries/samples."
+            f"attempts{retry_note}. {REQUEST_BUDGET_REMEDY}"
         )
 
     def consume(self, *, is_retry: bool = False) -> int:

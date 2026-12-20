@@ -567,6 +567,50 @@ class TestRequestBudgetEnforcement:
 
         assert attempts == 4
 
+    def test_monitor_retries_alone_exhaust_budget(self, tmp_path, monkeypatch):
+        prompt_file = tmp_path / "prompt.txt"
+        prompt_file.write_text("Hello {{ name }}")
+        baseline_file = tmp_path / "promptdrift.baseline.json"
+        baseline_file.write_text(
+            '{"schema_version": 3, "promptdrift_version": "0.1.0", "generated_at": "2026-01-01T00:00:00Z", "provider": {"type": "openai", "model": "gpt-4o-mini"}, "tests": {}}'
+        )
+        monkeypatch.setenv("TEST_KEY", "sk-secret-key-123")
+
+        attempts = 0
+
+        def fake_post(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            resp = httpx.Response(
+                502,
+                request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"),
+            )
+            raise httpx.HTTPStatusError("502", request=resp.request, response=resp)
+
+        monkeypatch.setattr("promptdrift.providers.openai.httpx.post", fake_post)
+        monkeypatch.setattr("promptdrift.providers.resilience.time.sleep", lambda _d: None)
+
+        config = Config(
+            provider=ProviderConfig(
+                type="openai",
+                model="gpt-4o-mini",
+                api_key_env="TEST_KEY",
+                max_retries=2,
+                initial_backoff=0.01,
+                request_budget=1,
+            ),
+            tests=[DriftTestCase(id="t1", prompt="prompt.txt", variables={"name": "A"})],
+        )
+
+        with pytest.raises(
+            ProviderBudgetExceededError,
+            match=r"Request budget of 1 exhausted after 1 provider attempts \(exhausted during retries\)",
+        ) as exc_info:
+            monitor_suite(config, tmp_path / "promptdrift.yaml", samples=1, persist_snapshot=False)
+
+        assert attempts == 1
+        assert "Increase provider.resilience.request_budget" in str(exc_info.value)
+
     def test_mock_provider_respects_request_budget(self, tmp_path):
         prompt_file = tmp_path / "prompt.txt"
         prompt_file.write_text("Hello {{ name }}")

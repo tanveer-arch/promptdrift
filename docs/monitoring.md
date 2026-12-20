@@ -23,7 +23,7 @@ promptdrift baselines --config path/to/promptdrift.yaml --json
 ```
 
 - Samples default to 3, allowed range 1–20. Each case receives fresh requests without caching or automatic retries.
-- Budget for **samples × active cases** requests. This is not a dollar-budget enforcer. Provider timeouts are 60 seconds for OpenAI-compatible calls and 90 seconds for Ollama, per call.
+- Budget for **samples × active cases** requests, plus any retry attempts. Set `provider.resilience.request_budget` to cap total outbound provider attempts; all cases, samples and retries in a monitoring run share that one budget. It is not a dollar-budget enforcer. Provider timeouts are 60 seconds for OpenAI-compatible calls and 90 seconds for Ollama, per call.
 - YAML tests and promoted scenarios use the same suite resolution for baselines, tests, monitoring and PR checks. Missing explicitly configured scenario libraries and empty suites are errors.
 - The canonical baseline must exist and parse successfully. Legacy v1/v2 baselines work, but cannot establish provenance equality.
 - All prompt templates are rendered before monitoring requests start. A malformed later template does not leave a partially billed run.
@@ -104,6 +104,6 @@ CI runners are ephemeral: the Action report artifact is the durable evidence unl
 - Your application's code, tool outputs, retrieved documents, credentials, hidden context or evaluator dependencies stayed unchanged. PromptDrift currently probes rendered text prompts, not full agent traces.
 - A statistically significant drift rate when using uncalibrated baselines (`samples: 1`). Single-observation baselines use deterministic repeated-failure heuristics rather than hypothesis tests; calibrated baselines (`--samples >= 5`) compare probe pass rates with 95% Newcombe-Wilson intervals and one-sided Fisher exact tests (`p <= 0.025`), where small finite sample counts still limit detection power.
 - Semantic quality beyond the authored contracts. An insufficient suite can pass a bad answer; no assertions means only output/operational diagnostics.
-- A dollar cost budget, scalable concurrent scheduling, or automatic retry policy.
+- A dollar cost budget or arbitrary scheduling policy. `provider.resilience.request_budget` limits provider request attempts, including retries, but does not convert tokens or requests into dollars.
 
 Use [the scheduled Action example](github-action.md) for fresh observations and human investigation, not automatic rollback or baseline approval.
