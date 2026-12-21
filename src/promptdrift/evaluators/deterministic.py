@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -13,6 +14,24 @@ from referencing.exceptions import Unresolvable
 from promptdrift.errors import EvaluationError
 from promptdrift.models.result import EvaluationResult, ModelResponse
 from promptdrift.models.test import Assertion
+
+
+def _reject_json_constant(_token: str) -> Any:
+    raise ValueError("non-standard JSON constant")
+
+
+def _strict_json_loads(value: str) -> Any:
+    return json.loads(value, parse_constant=_reject_json_constant)
+
+
+def _contains_non_finite(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_contains_non_finite(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_non_finite(item) for item in value)
+    return False
 
 
 def _result(
@@ -143,15 +162,31 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             arguments: Any = call.arguments
             if isinstance(arguments, str):
                 try:
-                    arguments = json.loads(arguments)
-                except json.JSONDecodeError as exc:
+                    arguments = _strict_json_loads(arguments)
+                except ValueError:
                     return _result(
                         assertion,
                         False,
                         schema,
                         {"tool": call.name, "argument_error": "malformed JSON"},
-                        f"Tool '{call.name}' arguments are invalid JSON: {exc.msg}.",
+                        f"Tool '{call.name}' arguments are not valid JSON.",
                     )
+            if not isinstance(arguments, dict):
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": "type"},
+                    f"Tool '{call.name}' arguments must be a JSON object.",
+                )
+            if _contains_non_finite(arguments):
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": "non-finite number"},
+                    f"Tool '{call.name}' arguments contain a non-finite number.",
+                )
             try:
                 validate(arguments, schema, registry=Registry())
             except ValidationError as exc:

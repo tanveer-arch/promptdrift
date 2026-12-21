@@ -137,7 +137,7 @@ same variable rendering and provenance hashing as file-backed prompts.
 | `type` | string | Yes | — | Assertion type (see [Assertions](assertions.md)) |
 | `value` | any | Depends | — | Expected value (not required for `json_valid` or tool assertions) |
 | `schema` | dict | `json_schema` and `tool_arguments_schema` | — | JSON Schema object |
-| `name` | string | Tool assertions | type name | Human-readable label in reports; the tool name for `tool_called` and `tool_arguments_schema` |
+| `name` | string | `tool_called`, `tool_arguments_schema` | type name | Human-readable label in reports; the tool name for these assertions. `no_tool_called` forbids `name`. |
 | `severity` | string | No | `"fail"` | `"fail"` or `"warn"` |
 
 ## Path Resolution

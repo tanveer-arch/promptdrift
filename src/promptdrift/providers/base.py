@@ -9,20 +9,24 @@ from typing import Any
 from promptdrift.models.result import ModelResponse, ToolCall
 
 
+def _reject_json_constant(_token: str) -> Any:
+    raise ValueError("non-standard JSON constant")
+
+
 def normalize_tool_arguments(arguments: Any) -> dict[str, Any] | str:
     """Return tool arguments as a mapping, or the raw string when not an object.
 
     Provider-native objects are kept as mappings. JSON strings are parsed only when
-    they contain an object; malformed JSON and non-object JSON values stay as the
-    original string so schema evaluation fails deterministically instead of turning
-    an invalid payload into an empty mapping.
+    they contain an object; malformed JSON, non-standard constants, and non-object
+    JSON values stay as the original string so schema evaluation fails
+    deterministically instead of turning an invalid payload into an empty mapping.
     """
     if isinstance(arguments, dict):
         return arguments
     if isinstance(arguments, str):
         try:
-            parsed = json.loads(arguments)
-        except json.JSONDecodeError:
+            parsed = json.loads(arguments, parse_constant=_reject_json_constant)
+        except ValueError:
             return arguments
         return parsed if isinstance(parsed, dict) else arguments
     try:

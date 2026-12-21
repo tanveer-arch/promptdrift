@@ -286,6 +286,20 @@ class TestMockProviderToolCalls:
         assert result.output == "hello world"
         assert result.tool_calls == []
 
+    def test_json_decoding_limit_falls_back_to_echo(self):
+        provider = MockProvider(ProviderConfig(type="mock", model="local-echo"))
+        prompt = "9" * 4301
+        result = provider.complete(prompt, temperature=0, max_output_tokens=5000)
+        assert result.output == prompt
+        assert result.tool_calls == []
+
+    def test_deeply_nested_json_falls_back_to_echo(self):
+        provider = MockProvider(ProviderConfig(type="mock", model="local-echo"))
+        prompt = "[" * 5000 + "]" * 5000
+        result = provider.complete(prompt, temperature=0, max_output_tokens=10)
+        assert result.output == prompt[:40]
+        assert result.tool_calls == []
+
 
 @pytest.mark.parametrize(
     ("arguments", "expected"),
@@ -293,6 +307,8 @@ class TestMockProviderToolCalls:
         ({"order_id": "A-1"}, {"order_id": "A-1"}),
         ('{"order_id":"A-1"}', {"order_id": "A-1"}),
         ("{malformed", "{malformed"),
+        ('{"value":NaN}', '{"value":NaN}'),
+        ('{"value":Infinity}', '{"value":Infinity}'),
         ("[1,2]", "[1,2]"),
         ("42", "42"),
         ("null", "null"),
@@ -417,6 +433,50 @@ class TestToolAssertionEvaluators:
         )
         assert not result.passed
 
+    @pytest.mark.parametrize("arguments", ["[]", "null", "42", '"text"'])
+    def test_non_object_arguments_fail_even_with_permissive_schema(self, arguments):
+        result = evaluate_assertion(
+            Assertion(
+                type="tool_arguments_schema",
+                name="lookup_order",
+                schema={"required": ["order_id"]},
+            ),
+            response(tool_calls=[ToolCall(id="1", name="lookup_order", arguments=arguments)]),
+        )
+        assert not result.passed
+        assert "must be a JSON object" in result.reason
+
+    def test_non_standard_json_constants_are_rejected(self):
+        result = evaluate_assertion(
+            Assertion(
+                type="tool_arguments_schema",
+                name="lookup_order",
+                schema={
+                    "type": "object",
+                    "properties": {"value": {"type": "number", "minimum": 0, "maximum": 100}},
+                },
+            ),
+            response(tool_calls=[ToolCall(id="1", name="lookup_order", arguments='{"value":NaN}')]),
+        )
+        assert not result.passed
+        assert "not valid JSON" in result.reason
+
+    def test_native_non_finite_arguments_are_rejected(self):
+        result = evaluate_assertion(
+            Assertion(
+                type="tool_arguments_schema",
+                name="lookup_order",
+                schema={"type": "object", "properties": {"value": {"type": "number"}}},
+            ),
+            response(
+                tool_calls=[
+                    ToolCall(id="1", name="lookup_order", arguments={"value": float("nan")})
+                ]
+            ),
+        )
+        assert not result.passed
+        assert "non-finite" in result.reason
+
     def test_no_tool_called_passes_and_fails(self):
         assertion = Assertion(type="no_tool_called")
         assert evaluate_assertion(assertion, response()).passed
@@ -464,6 +524,26 @@ class TestToolAssertionValidation:
                 name="lookup_order",
                 schema={"$ref": "https://example.test/schema.json"},
             )
+
+    def test_literal_ref_data_in_schema_is_not_treated_as_reference(self):
+        assertion = Assertion(
+            type="tool_arguments_schema",
+            name="lookup_order",
+            schema={"type": "object", "const": {"$ref": "https://example.test/document"}},
+        )
+        result = evaluate_assertion(
+            assertion,
+            response(
+                tool_calls=[
+                    ToolCall(
+                        id="1",
+                        name="lookup_order",
+                        arguments={"$ref": "https://example.test/document"},
+                    )
+                ]
+            ),
+        )
+        assert result.passed
 
     def test_no_tool_called_rejects_configuration(self):
         with pytest.raises(ValidationError, match="do not accept"):

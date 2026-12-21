@@ -132,20 +132,53 @@ class Assertion(BaseModel):
         return self.name or self.type
 
 
+REFERENCE_KEYWORDS = frozenset({"$ref", "$dynamicRef", "$recursiveRef"})
+_SCHEMA_MAP_KEYWORDS = frozenset(
+    {"properties", "patternProperties", "definitions", "$defs", "dependentSchemas", "dependencies"}
+)
+_SCHEMA_LIST_KEYWORDS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+_SCHEMA_SINGLE_KEYWORDS = frozenset(
+    {
+        "additionalProperties",
+        "additionalItems",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "contains",
+        "propertyNames",
+        "if",
+        "then",
+        "else",
+        "not",
+        "items",
+        "contentSchema",
+    }
+)
+
+
 def _check_local_references(value: Any) -> None:
-    """Schemas must not retrieve remote resources while evaluating provider output."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if (
-                key in {"$ref", "$dynamicRef", "$recursiveRef"}
-                and isinstance(item, str)
-                and not item.startswith("#")
-            ):
-                raise ValueError("JSON schema references must be local fragments (#...)")
-            _check_local_references(item)
-    elif isinstance(value, list):
-        for item in value:
-            _check_local_references(item)
+    """Block remote references at schema positions, not inside literal data.
+
+    Traversing every mapping would reject valid schemas whose ``const``, ``enum``,
+    ``default`` or ``examples`` contain a literal ``$ref`` key.
+    """
+    if not isinstance(value, dict):
+        return
+    for key, item in value.items():
+        if key in REFERENCE_KEYWORDS and isinstance(item, str) and not item.startswith("#"):
+            raise ValueError("JSON schema references must be local fragments (#...)")
+    for keyword, item in value.items():
+        if keyword in _SCHEMA_MAP_KEYWORDS and isinstance(item, dict):
+            for subschema in item.values():
+                _check_local_references(subschema)
+        elif keyword in _SCHEMA_LIST_KEYWORDS and isinstance(item, list):
+            for subschema in item:
+                _check_local_references(subschema)
+        elif keyword in _SCHEMA_SINGLE_KEYWORDS:
+            if isinstance(item, dict):
+                _check_local_references(item)
+            elif isinstance(item, list):  # Draft-07 tuple form of `items`.
+                for subschema in item:
+                    _check_local_references(subschema)
 
 
 class Evaluator(BaseModel):

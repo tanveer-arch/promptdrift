@@ -21,7 +21,9 @@ def _scripted_response(prompt: str) -> tuple[str, list[ToolCall]]:
     """
     try:
         payload = json.loads(prompt)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # Decoding limits (huge integers, deeply nested JSON) must keep the echo
+        # fallback rather than surfacing as a provider failure.
         return prompt, []
     if not isinstance(payload, dict) or not isinstance(payload.get("tool_calls"), list):
         return prompt, []

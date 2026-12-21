@@ -169,8 +169,9 @@ Passes only when the model emits no tool calls.
 
 A tool-only response has an empty `output`. Baseline output-hash comparison
 therefore sees the empty string, so a change from one tool to another is only
-caught by explicit tool assertions; pair tool-only prompts with `tool_called`,
-`tool_arguments_schema`, or `no_tool_called`.
+caught by explicit tool assertions; pair tool-only prompts with a named
+`tool_called` or `tool_arguments_schema` contract. Reserve `no_tool_called` for
+prompts that must not call any tool.
 
 Evaluation results name the tool and the failing schema keyword/path. Baselines
 and snapshots persist only assertion identifiers and pass/fail outcomes, and
