@@ -135,9 +135,9 @@ same variable rendering and provenance hashing as file-backed prompts.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `type` | string | Yes | — | Assertion type (see [Assertions](assertions.md)) |
-| `value` | any | Depends | — | Expected value (not required for `json_valid`) |
-| `schema` | dict | `json_schema` only | — | JSON Schema object |
-| `name` | string | No | type name | Human-readable label in reports |
+| `value` | any | Depends | — | Expected value (not required for `json_valid` or tool assertions) |
+| `schema` | dict | `json_schema` and `tool_arguments_schema` | — | JSON Schema object |
+| `name` | string | Tool assertions | type name | Human-readable label in reports; the tool name for `tool_called` and `tool_arguments_schema` |
 | `severity` | string | No | `"fail"` | `"fail"` or `"warn"` |
 
 ## Path Resolution

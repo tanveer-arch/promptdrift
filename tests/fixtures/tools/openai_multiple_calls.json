@@ -1,0 +1,35 @@
+{
+  "model": "gpt-test-tools",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Checking that order now.",
+        "tool_calls": [
+          {
+            "id": "call_multi_1",
+            "type": "function",
+            "function": {
+              "name": "lookup_order",
+              "arguments": "{\"order_id\":\"ORDER-1002\"}"
+            }
+          },
+          {
+            "id": "call_multi_2",
+            "type": "function",
+            "function": {
+              "name": "search",
+              "arguments": "{malformed"
+            }
+          }
+        ]
+      },
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 30,
+    "completion_tokens": 14
+  }
+}

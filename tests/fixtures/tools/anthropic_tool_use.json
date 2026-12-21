@@ -1,0 +1,25 @@
+{
+  "id": "msg_test_tools",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-test-tools",
+  "content": [
+    {
+      "type": "text",
+      "text": "Looking up your order."
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_1",
+      "name": "lookup_order",
+      "input": {
+        "order_id": "ORDER-1003"
+      }
+    }
+  ],
+  "stop_reason": "tool_use",
+  "usage": {
+    "input_tokens": 18,
+    "output_tokens": 11
+  }
+}

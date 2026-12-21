@@ -5,14 +5,42 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 
 from promptdrift.errors import ProviderAuthError
-from promptdrift.models.result import ModelResponse
+from promptdrift.models.result import ModelResponse, ToolCall
 
-from .base import Provider
+from .base import Provider, normalize_tool_call
 from .resilience import RequestBudget, ResilienceExecutor
+
+
+def _parse_completion(payload: dict[str, Any]) -> tuple[str, list[ToolCall]]:
+    """Extract text and normalized tool calls from a Chat Completions payload."""
+    message = payload["choices"][0]["message"]
+    tool_calls: list[ToolCall] = []
+    for item in message.get("tool_calls") or []:
+        if not isinstance(item, dict):
+            continue
+        function = item.get("function")
+        if not isinstance(function, dict):
+            continue
+        call = normalize_tool_call(
+            {
+                "id": item.get("id"),
+                "name": function.get("name"),
+                "arguments": function.get("arguments", {}),
+            }
+        )
+        if call is not None:
+            tool_calls.append(call)
+    content = message.get("content")
+    if isinstance(content, str):
+        return content, tool_calls
+    if content is None and tool_calls:
+        return "", tool_calls
+    raise ValueError("Expected text content or tool calls")
 
 
 class OpenAIProvider(Provider):
@@ -58,9 +86,7 @@ class OpenAIProvider(Provider):
             response.raise_for_status()
             payload = response.json()
             usage = payload.get("usage", {})
-            output = payload["choices"][0]["message"]["content"]
-            if not isinstance(output, str):
-                raise ValueError("Expected a text completion")
+            output, tool_calls = _parse_completion(payload)
             return ModelResponse(
                 output=output,
                 input_tokens=usage.get("prompt_tokens"),
@@ -71,6 +97,7 @@ class OpenAIProvider(Provider):
                 resolved_model=payload.get("model"),
                 system_fingerprint=payload.get("system_fingerprint"),
                 estimated_cost_usd=None,
+                tool_calls=tool_calls,
             )
 
         res = self.executor.execute(_attempt, start_time=start)
@@ -104,9 +131,7 @@ class OpenAIProvider(Provider):
                 response.raise_for_status()
                 payload = response.json()
                 usage = payload.get("usage", {})
-                output = payload["choices"][0]["message"]["content"]
-                if not isinstance(output, str):
-                    raise ValueError("Expected a text completion")
+                output, tool_calls = _parse_completion(payload)
                 return ModelResponse(
                     output=output,
                     input_tokens=usage.get("prompt_tokens"),
@@ -117,6 +142,7 @@ class OpenAIProvider(Provider):
                     resolved_model=payload.get("model"),
                     system_fingerprint=payload.get("system_fingerprint"),
                     estimated_cost_usd=None,
+                    tool_calls=tool_calls,
                 )
 
         res = await self.executor.aexecute(_attempt, start_time=start)

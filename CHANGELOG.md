@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Sampled reference distributions and statistical drift calibration: `promptdrift baseline --samples N` records empirical contract pass rates, latency percentiles, and token averages in `BaselineDistribution`, and `monitor` evaluates probe pass rates against Wilson score confidence intervals to differentiate stochastic noise from model drift (#70).
 - Anthropic provider (`type: anthropic`): Messages API adapter with optional `system` prompt, 429/529 mapped to rate limits, safe error messages, and offline fixtures.
 - `contains_all` and `contains_any` assertions that take a list of substrings (#61).
+- Structured tool-calling contracts: normalized `ToolCall` data on provider responses,
+  plus `tool_called`, `tool_arguments_schema`, and `no_tool_called` deterministic
+  assertions for OpenAI, Anthropic, and mock providers (#72).
 
 ### Fixed
 - Isolated tests from the real home directory and working tree.
