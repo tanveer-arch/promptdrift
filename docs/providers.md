@@ -170,10 +170,31 @@ provider:
 
 ### Behavior
 
-- **Output:** The prompt text, whitespace-normalized and trimmed.
+- **Output:** The prompt text, whitespace-normalized and trimmed — unless the prompt is a scripted tool-call fixture (see below).
 - **Tokens:** Estimated from word count.
 - **Latency:** Measured local processing time; no performance guarantee.
 - **Cost:** Always `$0.00`.
+
+### Scripted tool-call fixtures
+
+If the rendered prompt is a JSON object containing a `tool_calls` list, the mock
+treats the prompt as an offline fixture instead of echoing it. It returns the
+optional `output` string (default `""`) and normalizes each entry in
+`tool_calls` into the same `ToolCall` shape used by the real adapters:
+
+```json
+{
+  "output": "Checking that order now.",
+  "tool_calls": [
+    {"id": "call_1", "name": "lookup_order", "arguments": {"order_id": "ORDER-1001"}}
+  ]
+}
+```
+
+Any other prompt — including a JSON object without a `tool_calls` key — keeps
+the normal echo behavior. Because the convention is keyed on the property name,
+an ordinary prompt that is a JSON object with a `tool_calls` property is also
+treated as a script.
 
 ### Use Cases
 

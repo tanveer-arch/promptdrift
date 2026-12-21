@@ -1,0 +1,12 @@
+{
+  "output": "Checking that order now.",
+  "tool_calls": [
+    {
+      "id": "call_mock_1",
+      "name": "lookup_order",
+      "arguments": {
+        "order_id": "ORDER-1004"
+      }
+    }
+  ]
+}

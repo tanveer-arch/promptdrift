@@ -125,6 +125,64 @@ Passes if the output is valid JSON **and** conforms to the given [JSON Schema](h
 
 **Use case:** Validating structured LLM responses — required fields, types, enums, nested objects.
 
+## Tool-Calling Assertions
+
+These assertions run against the provider-normalized tool calls on a response, so
+they work identically for OpenAI, Anthropic, and the mock provider.
+
+### `tool_called`
+
+Passes when the model calls at least one tool with the specified name. Multiple
+tool calls are supported.
+
+```yaml
+- type: tool_called
+  name: lookup_order
+```
+
+### `tool_arguments_schema`
+
+Passes when **every** call to the specified tool has arguments that conform to the
+provided [JSON Schema](https://json-schema.org/). Arguments may be provider-native
+objects or JSON strings; malformed JSON and non-object payloads fail the assertion.
+
+```yaml
+- type: tool_arguments_schema
+  name: lookup_order
+  schema:
+    type: object
+    required: [order_id]
+    properties:
+      order_id: {type: string}
+```
+
+The failure reason names the tool, the failing schema keyword, and the **schema**
+path — never the argument values or the argument's own keys.
+
+### `no_tool_called`
+
+Passes only when the model emits no tool calls.
+
+```yaml
+- type: no_tool_called
+```
+
+A tool-only response has an empty `output`. Baseline output-hash comparison
+therefore sees the empty string, so a change from one tool to another is only
+caught by explicit tool assertions; pair tool-only prompts with a named
+`tool_called` or `tool_arguments_schema` contract. Reserve `no_tool_called` for
+prompts that must not call any tool.
+
+Evaluation results name the tool and the failing schema keyword/path. Baselines
+and snapshots persist only assertion identifiers and pass/fail outcomes, and
+monitoring history stores only failed assertion identifiers — never argument
+payload values or argument keys.
+
+These assertions evaluate tool calls returned by the provider. Tool definitions in
+`request_envelope` are used for provenance hashing only and are not currently
+sent to providers, so until outbound tool dispatch is supported, tool-call
+contracts are exercised with mock or fixture-backed responses.
+
 ## Length Assertions
 
 ### `min_length`

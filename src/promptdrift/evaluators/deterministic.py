@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -13,6 +14,24 @@ from referencing.exceptions import Unresolvable
 from promptdrift.errors import EvaluationError
 from promptdrift.models.result import EvaluationResult, ModelResponse
 from promptdrift.models.test import Assertion
+
+
+def _reject_json_constant(_token: str) -> Any:
+    raise ValueError("non-standard JSON constant")
+
+
+def _strict_json_loads(value: str) -> Any:
+    return json.loads(value, parse_constant=_reject_json_constant)
+
+
+def _contains_non_finite(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_contains_non_finite(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_contains_non_finite(item) for item in value)
+    return False
 
 
 def _result(
@@ -114,6 +133,94 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             )
         except Unresolvable as exc:
             raise EvaluationError("JSON schema references could not be resolved locally.") from exc
+    if kind == "tool_called":
+        names = [call.name for call in response.tool_calls]
+        passed = assertion.name in names
+        return _result(
+            assertion,
+            passed,
+            assertion.name,
+            names,
+            f"Tool '{assertion.name}' was called."
+            if passed
+            else f"Tool '{assertion.name}' was not called.",
+        )
+    if kind == "tool_arguments_schema":
+        matching = [call for call in response.tool_calls if call.name == assertion.name]
+        if not matching:
+            return _result(
+                assertion,
+                False,
+                assertion.name,
+                [call.name for call in response.tool_calls],
+                f"Tool '{assertion.name}' was not called.",
+            )
+        schema = assertion.schema_
+        if schema is None:
+            raise EvaluationError("tool_arguments_schema requires a schema")
+        for call in matching:
+            arguments: Any = call.arguments
+            if isinstance(arguments, str):
+                try:
+                    arguments = _strict_json_loads(arguments)
+                except ValueError:
+                    return _result(
+                        assertion,
+                        False,
+                        schema,
+                        {"tool": call.name, "argument_error": "malformed JSON"},
+                        f"Tool '{call.name}' arguments are not valid JSON.",
+                    )
+            if not isinstance(arguments, dict):
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": "type"},
+                    f"Tool '{call.name}' arguments must be a JSON object.",
+                )
+            if _contains_non_finite(arguments):
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": "non-finite number"},
+                    f"Tool '{call.name}' arguments contain a non-finite number.",
+                )
+            try:
+                validate(arguments, schema, registry=Registry())
+            except ValidationError as exc:
+                # Use the schema path, never the instance path: instance keys are
+                # argument values and must not leak into reports or history.
+                location = ".".join(str(item) for item in exc.absolute_schema_path) or "<root>"
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": exc.validator},
+                    f"Tool '{call.name}' arguments failed schema validation at "
+                    f"{location}: {exc.validator}.",
+                )
+            except Unresolvable as exc:
+                raise EvaluationError(
+                    "Tool argument schema references could not be resolved locally."
+                ) from exc
+        return _result(
+            assertion,
+            True,
+            schema,
+            {"tool": assertion.name, "call_count": len(matching)},
+            f"Arguments for tool '{assertion.name}' match the required schema.",
+        )
+    if kind == "no_tool_called":
+        names = [call.name for call in response.tool_calls]
+        return _result(
+            assertion,
+            not names,
+            [],
+            names,
+            "No tools were called." if not names else f"Unexpected tool calls: {names}.",
+        )
     if kind in {"min_length", "max_length"}:
         actual, expected = len(text), int(value)
         passed = actual >= expected if kind == "min_length" else actual <= expected

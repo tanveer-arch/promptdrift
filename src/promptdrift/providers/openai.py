@@ -5,14 +5,79 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 
-from promptdrift.errors import ProviderAuthError
-from promptdrift.models.result import ModelResponse
+from promptdrift.errors import ProviderAuthError, ProviderResponseError
+from promptdrift.models.result import ModelResponse, ToolCall
 
-from .base import Provider
+from .base import Provider, normalize_tool_arguments
 from .resilience import RequestBudget, ResilienceExecutor
+
+
+def _call_id(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _parse_function_call(function: Any, call_id: Any = None) -> ToolCall:
+    if not isinstance(function, dict):
+        raise ProviderResponseError("OpenAI response contained a tool call without a function")
+    name = function.get("name")
+    if not isinstance(name, str) or not name:
+        raise ProviderResponseError("OpenAI response contained a tool call without a name")
+    return ToolCall(
+        id=_call_id(call_id),
+        name=name,
+        arguments=normalize_tool_arguments(function.get("arguments", {})),
+    )
+
+
+def _parse_custom_call(custom: Any, call_id: Any = None) -> ToolCall:
+    if not isinstance(custom, dict):
+        raise ProviderResponseError("OpenAI response contained a custom tool call without details")
+    name = custom.get("name")
+    if not isinstance(name, str) or not name:
+        raise ProviderResponseError("OpenAI response contained a tool call without a name")
+    return ToolCall(
+        id=_call_id(call_id),
+        name=name,
+        arguments=normalize_tool_arguments(custom.get("input", {})),
+    )
+
+
+def _parse_tool_calls(message: dict[str, Any]) -> list[ToolCall]:
+    raw_calls = message.get("tool_calls")
+    tool_calls: list[ToolCall] = []
+    if raw_calls is not None:
+        if not isinstance(raw_calls, list):
+            raise ProviderResponseError("OpenAI response contained malformed tool_calls")
+        for item in raw_calls:
+            if not isinstance(item, dict):
+                raise ProviderResponseError("OpenAI response contained a malformed tool call")
+            if item.get("type") == "custom":
+                tool_calls.append(_parse_custom_call(item.get("custom"), item.get("id")))
+            elif isinstance(item.get("function"), dict):
+                tool_calls.append(_parse_function_call(item.get("function"), item.get("id")))
+            else:
+                raise ProviderResponseError("OpenAI response contained an unsupported tool call")
+    # The legacy single-call field must not be mistaken for a text-only response.
+    legacy = message.get("function_call")
+    if legacy is not None:
+        tool_calls.append(_parse_function_call(legacy))
+    return tool_calls
+
+
+def _parse_completion(payload: dict[str, Any]) -> tuple[str, list[ToolCall]]:
+    """Extract text and normalized tool calls from a Chat Completions payload."""
+    message = payload["choices"][0]["message"]
+    tool_calls = _parse_tool_calls(message)
+    content = message.get("content")
+    if isinstance(content, str):
+        return content, tool_calls
+    if content is None and tool_calls:
+        return "", tool_calls
+    raise ValueError("Expected text content or tool calls")
 
 
 class OpenAIProvider(Provider):
@@ -58,9 +123,7 @@ class OpenAIProvider(Provider):
             response.raise_for_status()
             payload = response.json()
             usage = payload.get("usage", {})
-            output = payload["choices"][0]["message"]["content"]
-            if not isinstance(output, str):
-                raise ValueError("Expected a text completion")
+            output, tool_calls = _parse_completion(payload)
             return ModelResponse(
                 output=output,
                 input_tokens=usage.get("prompt_tokens"),
@@ -71,6 +134,7 @@ class OpenAIProvider(Provider):
                 resolved_model=payload.get("model"),
                 system_fingerprint=payload.get("system_fingerprint"),
                 estimated_cost_usd=None,
+                tool_calls=tool_calls,
             )
 
         res = self.executor.execute(_attempt, start_time=start)
@@ -104,9 +168,7 @@ class OpenAIProvider(Provider):
                 response.raise_for_status()
                 payload = response.json()
                 usage = payload.get("usage", {})
-                output = payload["choices"][0]["message"]["content"]
-                if not isinstance(output, str):
-                    raise ValueError("Expected a text completion")
+                output, tool_calls = _parse_completion(payload)
                 return ModelResponse(
                     output=output,
                     input_tokens=usage.get("prompt_tokens"),
@@ -117,6 +179,7 @@ class OpenAIProvider(Provider):
                     resolved_model=payload.get("model"),
                     system_fingerprint=payload.get("system_fingerprint"),
                     estimated_cost_usd=None,
+                    tool_calls=tool_calls,
                 )
 
         res = await self.executor.aexecute(_attempt, start_time=start)
