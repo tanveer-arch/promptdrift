@@ -12,6 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from promptdrift.engine.runner import run_suite
+from promptdrift.errors import ProviderResponseError
 from promptdrift.evaluators import evaluate_assertion
 from promptdrift.models import Config, ProviderConfig, ToolCall
 from promptdrift.models import TestCase as DriftTestCase
@@ -45,9 +46,7 @@ def response(text: str = "", tool_calls: list[ToolCall] | None = None) -> ModelR
     )
 
 
-def openai_response(monkeypatch, fixture: str) -> ModelResponse:
-    payload = load_fixture(fixture)
-
+def call_openai(monkeypatch, payload: dict) -> ModelResponse:
     def fake_post(url, **kwargs):
         return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
 
@@ -55,6 +54,24 @@ def openai_response(monkeypatch, fixture: str) -> ModelResponse:
     monkeypatch.setattr("promptdrift.providers.openai.httpx.post", fake_post)
     provider = OpenAIProvider(
         ProviderConfig(type="openai", model="gpt-test-tools", api_key_env="TEST_TOOL_KEY")
+    )
+    return provider.complete("test", temperature=0, max_output_tokens=10)
+
+
+def openai_response(monkeypatch, fixture: str) -> ModelResponse:
+    return call_openai(monkeypatch, load_fixture(fixture))
+
+
+def call_anthropic(monkeypatch, payload: dict) -> ModelResponse:
+    def fake_post(url, **kwargs):
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+    monkeypatch.setenv("TEST_ANTHROPIC_KEY", "test-key")
+    monkeypatch.setattr("promptdrift.providers.anthropic.httpx.post", fake_post)
+    provider = AnthropicProvider(
+        ProviderConfig(
+            type="anthropic", model="claude-test-tools", api_key_env="TEST_ANTHROPIC_KEY"
+        )
     )
     return provider.complete("test", temperature=0, max_output_tokens=10)
 
@@ -79,6 +96,100 @@ class TestOpenAIProviderToolCalls:
         assert result.tool_calls == []
         assert result.output == "I can answer without calling a tool."
 
+    def test_parses_custom_tool_calls(self, monkeypatch):
+        result = call_openai(
+            monkeypatch,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_custom",
+                                    "type": "custom",
+                                    "custom": {"name": "run_code", "input": "print(1)"},
+                                }
+                            ],
+                        }
+                    }
+                ],
+                "usage": {},
+            },
+        )
+        assert result.output == ""
+        assert result.tool_calls == [
+            ToolCall(id="call_custom", name="run_code", arguments="print(1)")
+        ]
+
+    def test_parses_legacy_function_call(self, monkeypatch):
+        result = call_openai(
+            monkeypatch,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "function_call": {
+                                "name": "lookup_order",
+                                "arguments": '{"order_id":"ORDER-1006"}',
+                            },
+                        }
+                    }
+                ],
+                "usage": {},
+            },
+        )
+        assert result.tool_calls == [
+            ToolCall(id="", name="lookup_order", arguments={"order_id": "ORDER-1006"})
+        ]
+
+    @pytest.mark.parametrize(
+        "tool_calls",
+        [
+            [{"id": "call_1", "type": "function", "function": {"arguments": "{}"}}],
+            ["not-a-dict"],
+            {"unexpected": "shape"},
+        ],
+    )
+    def test_unparseable_tool_calls_raise_instead_of_disappearing(self, monkeypatch, tool_calls):
+        payload = {"choices": [{"message": {"content": "text", "tool_calls": tool_calls}}]}
+        with pytest.raises(ProviderResponseError):
+            call_openai(monkeypatch, payload)
+
+    def test_custom_and_legacy_calls_fail_no_tool_called(self, monkeypatch):
+        payloads = [
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "text",
+                            "tool_calls": [
+                                {
+                                    "id": "call_custom",
+                                    "type": "custom",
+                                    "custom": {"name": "run_code", "input": "print(1)"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "text",
+                            "function_call": {"name": "lookup_order", "arguments": "{}"},
+                        }
+                    }
+                ]
+            },
+        ]
+        for payload in payloads:
+            result = call_openai(monkeypatch, payload)
+            assert not evaluate_assertion(Assertion(type="no_tool_called"), result).passed
+
     def test_async_extracts_tool_calls(self, monkeypatch):
         payload = load_fixture("openai_single_call.json")
 
@@ -101,50 +212,59 @@ class TestOpenAIProviderToolCalls:
 class TestAnthropicProviderToolCalls:
     def test_extracts_tool_use_blocks_with_text(self, monkeypatch):
         payload = load_fixture("anthropic_tool_use.json")
-
-        def fake_post(url, **kwargs):
-            return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
-
-        monkeypatch.setenv("TEST_ANTHROPIC_KEY", "test-key")
-        monkeypatch.setattr("promptdrift.providers.anthropic.httpx.post", fake_post)
-        provider = AnthropicProvider(
-            ProviderConfig(
-                type="anthropic", model="claude-test-tools", api_key_env="TEST_ANTHROPIC_KEY"
-            )
-        )
-        result = provider.complete("test", temperature=0, max_output_tokens=10)
+        result = call_anthropic(monkeypatch, payload)
         assert result.output == "Looking up your order."
         assert result.tool_calls == [
             ToolCall(id="toolu_1", name="lookup_order", arguments={"order_id": "ORDER-1003"})
         ]
 
     def test_extracts_tool_use_blocks_without_text(self, monkeypatch):
-        payload = {
-            "model": "claude-test-tools",
-            "content": [
-                {
-                    "type": "tool_use",
-                    "id": "toolu_2",
-                    "name": "lookup_order",
-                    "input": {"order_id": "ORDER-1005"},
-                }
-            ],
-            "usage": {},
-        }
-
-        def fake_post(url, **kwargs):
-            return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
-
-        monkeypatch.setenv("TEST_ANTHROPIC_KEY", "test-key")
-        monkeypatch.setattr("promptdrift.providers.anthropic.httpx.post", fake_post)
-        provider = AnthropicProvider(
-            ProviderConfig(
-                type="anthropic", model="claude-test-tools", api_key_env="TEST_ANTHROPIC_KEY"
-            )
+        result = call_anthropic(
+            monkeypatch,
+            {
+                "model": "claude-test-tools",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_2",
+                        "name": "lookup_order",
+                        "input": {"order_id": "ORDER-1005"},
+                    }
+                ],
+                "usage": {},
+            },
         )
-        result = provider.complete("test", temperature=0, max_output_tokens=10)
         assert result.output == ""
         assert result.tool_calls[0].name == "lookup_order"
+
+    def test_parses_server_tool_use_blocks(self, monkeypatch):
+        result = call_anthropic(
+            monkeypatch,
+            {
+                "content": [
+                    {
+                        "type": "server_tool_use",
+                        "id": "srv_1",
+                        "name": "web_search",
+                        "input": {"query": "order status"},
+                    }
+                ],
+                "usage": {},
+            },
+        )
+        assert result.tool_calls == [
+            ToolCall(id="srv_1", name="web_search", arguments={"query": "order status"})
+        ]
+
+    def test_nameless_tool_use_raises_instead_of_disappearing(self, monkeypatch):
+        with pytest.raises(ProviderResponseError):
+            call_anthropic(
+                monkeypatch,
+                {
+                    "content": [{"type": "tool_use", "id": "toolu_3", "name": "", "input": {}}],
+                    "usage": {},
+                },
+            )
 
 
 class TestMockProviderToolCalls:
@@ -252,6 +372,30 @@ class TestToolAssertionEvaluators:
         )
         assert not result.passed
         assert "PRIVATE_TOOL_ARGUMENT" not in result.model_dump_json()
+
+    def test_schema_failure_does_not_leak_argument_keys(self):
+        result = evaluate_assertion(
+            Assertion(
+                type="tool_arguments_schema",
+                name="lookup_order",
+                schema={"type": "object", "additionalProperties": {"type": "integer"}},
+            ),
+            response(
+                tool_calls=[
+                    ToolCall(
+                        id="1",
+                        name="lookup_order",
+                        arguments={"alice@secret.com": "not-an-integer"},
+                    )
+                ]
+            ),
+        )
+        assert not result.passed
+        serialized = result.model_dump_json()
+        assert "alice@secret.com" not in serialized
+        assert "alice" not in result.reason
+        # The path must come from the schema, not the argument payload.
+        assert "additionalProperties" in result.reason
 
     def test_tool_arguments_schema_fails_when_tool_was_not_called(self):
         result = evaluate_assertion(

@@ -156,8 +156,8 @@ objects or JSON strings; malformed JSON and non-object payloads fail the asserti
       order_id: {type: string}
 ```
 
-The failure reason names the tool, the failing schema keyword, and the JSON path —
-never the argument values themselves.
+The failure reason names the tool, the failing schema keyword, and the **schema**
+path — never the argument values or the argument's own keys.
 
 ### `no_tool_called`
 
@@ -167,9 +167,20 @@ Passes only when the model emits no tool calls.
 - type: no_tool_called
 ```
 
-Tool arguments remain in the in-memory provider response for evaluation only.
-Reports, baselines, snapshots, and monitoring artifacts record tool names and
-validation summaries, never argument payload values.
+A tool-only response has an empty `output`. Baseline output-hash comparison
+therefore sees the empty string, so a change from one tool to another is only
+caught by explicit tool assertions; pair tool-only prompts with `tool_called`,
+`tool_arguments_schema`, or `no_tool_called`.
+
+Evaluation results name the tool and the failing schema keyword/path. Baselines
+and snapshots persist only assertion identifiers and pass/fail outcomes, and
+monitoring history stores only failed assertion identifiers — never argument
+payload values or argument keys.
+
+These assertions evaluate tool calls returned by the provider. Tool definitions in
+`request_envelope` are used for provenance hashing only and are not currently
+sent to providers, so until outbound tool dispatch is supported, tool-call
+contracts are exercised with mock or fixture-backed responses.
 
 ## Length Assertions
 

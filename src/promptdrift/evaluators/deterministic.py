@@ -155,8 +155,9 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             try:
                 validate(arguments, schema, registry=Registry())
             except ValidationError as exc:
-                location = ".".join(str(item) for item in exc.absolute_path) or "<root>"
-                # Report only the failing keyword and path, never the argument value.
+                # Use the schema path, never the instance path: instance keys are
+                # argument values and must not leak into reports or history.
+                location = ".".join(str(item) for item in exc.absolute_schema_path) or "<root>"
                 return _result(
                     assertion,
                     False,

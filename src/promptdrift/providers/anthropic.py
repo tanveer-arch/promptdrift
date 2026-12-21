@@ -12,14 +12,15 @@ import httpx
 from promptdrift.errors import ProviderAuthError, ProviderResponseError
 from promptdrift.models.result import ModelResponse, ToolCall
 
-from .base import Provider, normalize_tool_call
+from .base import Provider, normalize_tool_arguments
 from .resilience import RequestBudget, ResilienceExecutor
 
 ANTHROPIC_VERSION = "2023-06-01"
+TOOL_USE_BLOCK_TYPES = frozenset({"tool_use", "server_tool_use", "mcp_tool_use"})
 
 
 def _parse_message(payload: Any) -> tuple[str, list[ToolCall]]:
-    """Extract text and tool_use blocks from a Messages API payload."""
+    """Extract text and tool-use blocks from a Messages API payload."""
     blocks = payload.get("content") if isinstance(payload, dict) else None
     texts = [
         block["text"]
@@ -28,21 +29,21 @@ def _parse_message(payload: Any) -> tuple[str, list[ToolCall]]:
         and block.get("type") == "text"
         and isinstance(block.get("text"), str)
     ]
-    tool_calls = [
-        call
-        for block in (blocks or [])
-        if isinstance(block, dict) and block.get("type") == "tool_use"
-        for call in [
-            normalize_tool_call(
-                {
-                    "id": block.get("id"),
-                    "name": block.get("name"),
-                    "arguments": block.get("input", {}),
-                }
+    tool_calls: list[ToolCall] = []
+    for block in blocks or []:
+        if not isinstance(block, dict) or block.get("type") not in TOOL_USE_BLOCK_TYPES:
+            continue
+        name = block.get("name")
+        if not isinstance(name, str) or not name:
+            raise ProviderResponseError("Anthropic response contained a tool call without a name")
+        call_id = block.get("id")
+        tool_calls.append(
+            ToolCall(
+                id=call_id if isinstance(call_id, str) else "",
+                name=name,
+                arguments=normalize_tool_arguments(block.get("input", {})),
             )
-        ]
-        if call is not None
-    ]
+        )
     if not texts and not tool_calls:
         raise ProviderResponseError("Anthropic response had no text content or tool content")
     return "".join(texts), tool_calls
