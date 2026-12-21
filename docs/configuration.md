@@ -124,7 +124,8 @@ Retries and concurrent work share the same budget, so neither can bypass it.
   exhausted, no further provider request is made, including during retry backoff.
 - Exhaustion raises `ProviderBudgetExceededError`, reports exit code `3`, and prints an
   actionable message with the limit and the fix (raise `request_budget` or reduce tests,
-  samples or `max_retries`). `--json` errors include the same safe message.
+  samples or `max_retries`). Only `monitor --json` emits a JSON error object with the same
+  safe message. Other commands (including `test --json`) print errors as text.
 - Leaving `request_budget` unset (`null`) preserves the previous unlimited behavior.
 
 ### Defaults

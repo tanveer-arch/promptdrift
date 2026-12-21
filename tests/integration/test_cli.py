@@ -352,8 +352,47 @@ class TestRequestBudgetCli:
         result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "2"])
 
         assert result.exit_code == 3
-        assert "Planned requests (2) exceed request budget (1)" in result.output
+        assert "Planned requests (4) exceed request budget (3)" in result.output
         assert "provider.resilience.request_budget" in result.output
+        assert not (tmp_path / "promptdrift.baseline.json").exists()
+
+    def test_baseline_rejects_full_plan_before_any_sample_runs(self, tmp_path, monkeypatch):
+        config_path = self._write_config(tmp_path, request_budget=3, tests=2)
+
+        def fail(*args, **kwargs):
+            raise AssertionError("baseline must reject the full plan before running samples")
+
+        monkeypatch.setattr(cli, "run_suite", fail)
+        monkeypatch.setattr(cli, "record_report", fail)
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "2"])
+
+        assert result.exit_code == 3
+        assert "Planned requests (4) exceed request budget (3)" in result.output
+        assert not (tmp_path / "promptdrift.baseline.json").exists()
+
+    def test_baseline_preflight_includes_promoted_scenarios(self, tmp_path):
+        from promptdrift.models.capture import Scenario, ScenarioLibrary
+        from promptdrift.storage.scenarios import save_scenarios
+
+        (tmp_path / "prompts").mkdir()
+        (tmp_path / "prompts" / "example.txt").write_text("Hello {{ input }}", encoding="utf-8")
+        config_path = self._write_config(tmp_path, request_budget=1, tests=1)
+        promoted = Scenario(
+            id="promoted_case",
+            input="refund 5 days",
+            status="promoted",
+            assertions=[{"type": "contains", "value": "approved"}],
+        )
+        save_scenarios(
+            ScenarioLibrary(version=1, scenarios=[promoted]),
+            tmp_path / ".promptdrift" / "scenarios.json",
+        )
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "1"])
+
+        assert result.exit_code == 3
+        assert "Planned requests (2) exceed request budget (1)" in result.output
         assert not (tmp_path / "promptdrift.baseline.json").exists()
 
 

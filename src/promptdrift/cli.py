@@ -32,6 +32,7 @@ from .errors import (
 )
 from .git import GitContext
 from .models import TestRun
+from .providers.resilience import REQUEST_BUDGET_REMEDY
 from .reports import (
     print_impact_report,
     print_report,
@@ -604,6 +605,17 @@ def baseline(
         path = loaded.resolve_path(config_path, loaded.baseline.path)
         if path.exists() and not force:
             raise BaselineError("Baseline already exists. Use --force to replace it after review.")
+        # Resolve the suite the same way _run does so promoted scenarios are
+        # included, then reject an unaffordable full plan before any provider
+        # call or sample history is recorded.
+        resolved, _ = resolve_suite(loaded, config_path)
+        resolved_budget = resolved.provider.resilience.request_budget
+        planned_requests = len(resolved.tests) * samples
+        if resolved_budget is not None and planned_requests > resolved_budget:
+            raise ProviderBudgetExceededError(
+                f"Planned requests ({planned_requests}) exceed request budget "
+                f"({resolved_budget}). {REQUEST_BUDGET_REMEDY}"
+            )
     except PromptDriftError as error:
         _exit_error(error, verbose)
         return
