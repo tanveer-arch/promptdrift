@@ -43,6 +43,37 @@ class TestExactMatch:
         result = evaluate_assertion(Assertion(type="exact_match", value=""), response(""))
         assert result.passed
 
+    @pytest.mark.parametrize(
+        "value, output, expected_passed",
+        [
+            (42, "42", True),
+            (3.14, "3.14", True),
+            (0, "0", True),
+            (-42, "-42", True),
+            (-3.14, "-3.14", True),
+            ("42", "42", True),
+            ("hello world", "hello world", True),
+            (42, "43", False),
+            (42, "142", False),
+            (42, "42 ", False),
+            (3.14, "3.140", False),
+        ],
+    )
+    def test_exact_match_value_normalization(self, value, output, expected_passed):
+        result = evaluate_assertion(
+            Assertion(type="exact_match", value=value),
+            response(output),
+        )
+
+        assert result.passed is expected_passed
+        assert result.expected == value
+        assert type(result.expected) is type(value)
+        assert result.actual == output
+        if expected_passed:
+            assert "exactly matches" in result.reason
+        else:
+            assert "does not exactly match" in result.reason
+
 
 # --- contains ---
 

@@ -9,10 +9,15 @@ Every assertion accepts an optional `severity` field: `"fail"` (default, blocks 
 ### `exact_match`
 
 Passes only if the output is **character-for-character identical** to the expected value.
+Expected values are converted to strings before comparison . For example, an unquoted numeric value such as `42` matches the output `"42"`. Matching remains case-sensitive and whitespace-sensitive.
 
 ```yaml
 - type: exact_match
   value: "Yes, you qualify for a refund."
+```
+```yaml
+- type: exact_match
+  value: 42
 ```
 
 **Use case:** Deterministic outputs where exact phrasing is required (e.g., status codes, fixed responses).
