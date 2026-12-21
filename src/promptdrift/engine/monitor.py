@@ -31,6 +31,7 @@ from promptdrift.models.monitor import Diagnosis, MonitorCase, MonitorReport, Sa
 from promptdrift.models.provenance import Provenance
 from promptdrift.models.result import ModelResponse
 from promptdrift.providers import RequestBudget, create_provider
+from promptdrift.providers.resilience import REQUEST_BUDGET_REMEDY
 from promptdrift.storage.snapshots import save_snapshot, snapshot_from_report
 from promptdrift.templates import render_prompt, render_prompt_text
 
@@ -417,12 +418,14 @@ def monitor_suite(
 
     request_budget = active.provider.resilience.request_budget
     planned_requests = len(prepared) * samples
-    if request_budget is not None and planned_requests > request_budget:
-        raise ProviderBudgetExceededError(
-            f"Planned requests ({planned_requests}) exceed request budget ({request_budget})"
-        )
-
     budget = RequestBudget(request_budget) if request_budget is not None else None
+    if budget is not None and budget.remaining is not None:
+        if planned_requests > budget.remaining:
+            raise ProviderBudgetExceededError(
+                f"Planned requests ({planned_requests}) exceed request budget "
+                f"({budget.remaining}). {REQUEST_BUDGET_REMEDY}"
+            )
+
     provider = (
         create_provider(active.provider, budget=budget)
         if budget is not None

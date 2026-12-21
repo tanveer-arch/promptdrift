@@ -106,7 +106,7 @@ Anthropic accepts a `temperature` between 0 and 1. Values above 1 are rejected b
 | Connection failure | `ProviderTransportError` | Yes |
 | Invalid JSON or empty content | `ProviderResponseError` | No |
 
-Retries follow the shared resilience settings (`max_retries`, `initial_backoff`, and so on). Error messages contain only the provider name and the status or exception type. They never include API keys or response bodies.
+Retries follow the shared resilience settings (`max_retries`, `initial_backoff`, and so on). If `provider.resilience.request_budget` is set, every outbound attempt, including retries and every monitoring sample, counts toward the same shared budget; exhaustion stops the run with `ProviderBudgetExceededError`. Error messages contain only the provider name and the status or exception type. They never include API keys or response bodies.
 
 ### Troubleshooting
 
@@ -185,7 +185,7 @@ provider:
 
 OpenAI-compatible, Anthropic and Ollama adapters normalize malformed response payloads into safe `ProviderError`s rather than treating missing text as a successful empty answer. The engine records optional provider-returned resolved model IDs/system fingerprints as hashes, without assuming they prove a model update. OpenAI-compatible and Anthropic cost is unknown unless future explicit pricing is implemented; configured cost limits therefore cannot silently pass.
 
-Timeouts are currently fixed at 60 seconds (OpenAI) and 90 seconds (Ollama). Calls are sequential with no automatic retries. Repeated monitoring probes are explicitly budgeted observations, not hidden retries. No hosted provider was exercised by the offline test suite.
+Provider calls use the shared resilience executor (`timeout`, `timeout_budget`, `max_retries`, `request_budget`, `concurrency`). Repeated monitoring probes are explicit observations and count toward the same `request_budget` as retry attempts, so neither can exceed the configured limit. No hosted provider was exercised by the offline test suite.
 
 ## Adding a Custom Provider
 

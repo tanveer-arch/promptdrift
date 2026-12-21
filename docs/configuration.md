@@ -14,6 +14,15 @@ provider:
   model: gpt-4.1-mini       # Model identifier
   api_key_env: OPENAI_API_KEY  # Environment variable name (OpenAI and Anthropic)
   base_url: null             # Override API endpoint (optional)
+  resilience:                 # Shared provider resilience and request-budget settings
+    max_retries: 0           # Retries after the first failed provider attempt (0-10)
+    initial_backoff: 0.5     # Seconds before the first retry
+    backoff_factor: 2.0      # Exponential backoff multiplier (>= 1.0)
+    max_backoff: 10.0        # Upper bound for one retry delay in seconds
+    timeout: 60.0            # Per-attempt timeout in seconds
+    timeout_budget: null     # Optional cumulative timeout in seconds
+    request_budget: null     # Optional total outbound attempt limit (including retries)
+    concurrency: 1           # Maximum concurrent provider requests (1-20)
 
 # Default parameters applied to every test
 defaults:
@@ -82,6 +91,42 @@ tests:
 | `api_key_env` | string | No | `null` | Environment variable holding the API key |
 | `base_url` | string | No | `null` | Custom API endpoint URL |
 | `system` | string | No | `null` | Anthropic only. Optional system prompt sent in the `system` field |
+| `resilience` | object | No | See below | Shared retry, timeout, concurrency and request-budget settings |
+
+### Provider Resilience & Request Budget
+
+The legacy shorthand fields `timeout`, `max_retries`, `initial_backoff`, `backoff_factor`,
+`max_backoff`, `timeout_budget`, `request_budget` and `concurrency` are also accepted directly
+under `provider` and synchronize into `provider.resilience`. Existing configurations without
+these fields keep their defaults.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `max_retries` | int | `0` | Retries after the first failed provider attempt (`0-10`) |
+| `initial_backoff` | float | `0.5` | Seconds before the first retry (`> 0`) |
+| `backoff_factor` | float | `2.0` | Exponential backoff multiplier (`>= 1.0`) |
+| `max_backoff` | float | `10.0` | Maximum delay for one retry in seconds (`> 0`) |
+| `timeout` | float | `60.0` | Per-attempt timeout in seconds (`> 0`) |
+| `timeout_budget` | float or null | `null` | Optional cumulative timeout in seconds (`> 0`) |
+| `request_budget` | int or null | `null` | Optional maximum number of outbound provider attempts, including retries (`> 0`) |
+| `concurrency` | int | `1` | Maximum concurrent provider requests (`1-20`) |
+
+`provider.resilience.request_budget` counts **every** outbound provider request: the first
+attempt, every retry attempt, every test case in a suite run, and every monitoring sample.
+Retries and concurrent work share the same budget, so neither can bypass it.
+
+- When `test`, `check`, `diff`, `baseline` or `report` runs a suite, the planned test requests
+  are checked against the remaining budget before the provider is called. `baseline --samples N`
+  reuses one budget across all calibration runs.
+- `monitor --samples N` checks all `cases × samples` planned requests against the remaining
+  budget before probing, and all samples and retries share that single budget.
+- Every attempt atomically reserves one unit before the request is sent. Once the budget is
+  exhausted, no further provider request is made, including during retry backoff.
+- Exhaustion raises `ProviderBudgetExceededError`, reports exit code `3`, and prints an
+  actionable message with the limit and the fix (raise `request_budget` or reduce tests,
+  samples or `max_retries`). Only `monitor --json` emits a JSON error object with the same
+  safe message. Other commands (including `test --json`) print errors as text.
+- Leaving `request_budget` unset (`null`) preserves the previous unlimited behavior.
 
 ### Defaults
 
@@ -149,6 +194,8 @@ All paths in the configuration (`prompt`, `baseline.path`, `scenarios.file`) are
 PromptDrift uses Pydantic models with `extra="forbid"`. Unknown fields cause validation errors. Regex syntax, numeric assertion limits and JSON schemas are validated before provider calls. JSON schema references must be local fragments (`#...`); remote resource retrieval is disabled.
 
 The old `ci` defaults (`fail_on: [assertion_failure]`, `warn_on: [semantic_change, latency_regression]`) are accepted only for compatibility, **not a configurable engine policy**. Use `severity: warn` or `severity: fail` and explicit numeric thresholds instead. The defaults never enable semantic evaluation or automatic latency-delta failure.
+
+Request budgets are enforced per run and per command. They limit the number of outbound provider attempts, not dollar cost; use explicit `thresholds.cost_usd` limits for cost checks.
 
 Monitoring uses these same contracts plus CLI `--samples`/`--no-history`; it does not introduce a competing configuration file. See [monitoring](monitoring.md).
 
