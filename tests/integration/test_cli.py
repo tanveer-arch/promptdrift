@@ -356,6 +356,23 @@ class TestRequestBudgetCli:
         assert "provider.resilience.request_budget" in result.output
         assert not (tmp_path / "promptdrift.baseline.json").exists()
 
+    def test_baseline_samples_receive_same_shared_request_budget(self, tmp_path, monkeypatch):
+        config_path = self._write_config(tmp_path, request_budget=2, tests=1)
+        budgets = []
+        original_run_suite = cli.run_suite
+
+        def spy(*args, **kwargs):
+            budgets.append(kwargs.get("budget"))
+            return original_run_suite(*args, **kwargs)
+
+        monkeypatch.setattr(cli, "run_suite", spy)
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "2"])
+
+        assert result.exit_code == 0, result.output
+        assert len(budgets) == 2
+        assert budgets[0] is not None and budgets[0] is budgets[1]
+
     def test_baseline_rejects_full_plan_before_any_sample_runs(self, tmp_path, monkeypatch):
         config_path = self._write_config(tmp_path, request_budget=3, tests=2)
 
