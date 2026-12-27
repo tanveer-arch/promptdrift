@@ -6,6 +6,7 @@ import email.utils
 import threading
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 
@@ -197,6 +198,20 @@ class RequestBudget:
                 raise self._exhausted_error(is_retry=is_retry)
 
 
+def run_async_sync(coro_factory: Callable[[], Any]) -> Any:
+    """Execute an async coroutine factory from sync code, even inside a running event loop."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro_factory())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(coro_factory())).result()
+
+
 class ResilienceExecutor:
     """Manages execution retries with backoff, timeout budgets, request budgets, and concurrency."""
 
@@ -265,5 +280,56 @@ class ResilienceExecutor:
                     ) from captured_exc
 
             self.sleeper(delay)
+
+        raise ProviderError(f"{self.provider_name} request failed: max retries exhausted")
+
+    async def aexecute(
+        self,
+        afn: Callable[[float], Any],
+        start_time: float | None = None,
+        asleeper: Callable[[float], Any] | None = None,
+    ) -> ModelResponse:
+        import asyncio
+
+        if start_time is None:
+            start_time = self.clock()
+
+        sleep_func = asleeper if asleeper is not None else asyncio.sleep
+
+        max_attempts = 1 + self.config.max_retries
+        for attempt in range(max_attempts):
+            elapsed = self.clock() - start_time
+            if self.config.timeout_budget is not None:
+                remaining_budget = self.config.timeout_budget - elapsed
+                if remaining_budget <= 0:
+                    raise ProviderTimeoutError(
+                        f"{self.provider_name} request failed: timeout budget of {self.config.timeout_budget}s exceeded"
+                    )
+                current_timeout = min(self.config.timeout, remaining_budget)
+            else:
+                current_timeout = self.config.timeout
+
+            self.budget.consume(is_retry=attempt > 0)
+            with self._attempts_lock:
+                self.attempts_made += 1
+
+            try:
+                return await afn(current_timeout)
+            except Exception as exc:
+                err, is_retryable, retry_after = classify_error(exc, self.provider_name)
+                is_last_attempt = attempt >= max_attempts - 1
+                if not is_retryable or is_last_attempt:
+                    raise err from exc
+
+                self.budget.ensure_available(is_retry=True)
+                delay = calculate_backoff(attempt, self.config, retry_after)
+                elapsed_now = self.clock() - start_time
+                if self.config.timeout_budget is not None:
+                    if elapsed_now + delay >= self.config.timeout_budget:
+                        raise ProviderTimeoutError(
+                            f"{self.provider_name} request failed: timeout budget of {self.config.timeout_budget}s exceeded"
+                        ) from exc
+
+                await sleep_func(delay)
 
         raise ProviderError(f"{self.provider_name} request failed: max retries exhausted")

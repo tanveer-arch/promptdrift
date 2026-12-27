@@ -408,7 +408,8 @@ def accept(
         bool, typer.Option("--changed", help="Accept all CHANGED_BUT_VALID scenarios.")
     ] = False,
     accept_regressions: Annotated[
-        bool, typer.Option("--accept-regressions", help="Accept REGRESSED scenarios.")
+        bool,
+        typer.Option("--accept-regressions", help="Allow failing scenarios, including new ones."),
     ] = False,
     allow_stale: Annotated[
         bool,
@@ -628,6 +629,7 @@ def baseline(
             primary_report,
             force=force,
             runs_by_test=runs_by_test if samples > 1 else None,
+            tests_by_id={t.id: t for t in loaded.tests} if samples > 1 else None,
         )
         if json_output:
             typer.echo(
@@ -759,16 +761,25 @@ def doctor(
             ]
         )
         for test_case in loaded.tests:
-            from .templates import render_prompt
+            from .templates import render_prompt, render_prompt_text
 
+            prompt_label = (
+                test_case.prompt
+                if test_case.prompt is not None
+                else f"inline: {test_case.prompt_text}"
+            )
             try:
-                render_prompt(
-                    loaded.resolve_path(config_path, test_case.prompt), test_case.variables
-                )
+                if test_case.prompt_text is not None:
+                    render_prompt_text(test_case.prompt_text, test_case.variables)
+                else:
+                    assert test_case.prompt is not None
+                    render_prompt(
+                        loaded.resolve_path(config_path, test_case.prompt), test_case.variables
+                    )
                 renderable = True
             except (TemplateError, OSError):
                 renderable = False
-            checks.append({"name": f"Prompt renders: {test_case.prompt}", "passed": renderable})
+            checks.append({"name": f"Prompt renders: {prompt_label}", "passed": renderable})
         key_env_defaults = {
             "openai": "OPENAI_API_KEY",
             "anthropic": "ANTHROPIC_API_KEY",

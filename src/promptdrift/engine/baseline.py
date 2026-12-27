@@ -18,17 +18,18 @@ from promptdrift.models import (
     BaselineDistribution,
     BaselineTest,
     RegressionReport,
+    TestCase,
     TestRun,
 )
+from promptdrift.models.result import EvaluationResult
+
+OPERATIONAL_ASSERTIONS = frozenset({"latency_ms", "cost_usd", "max_tokens"})
+MIN_CALIBRATED_BASELINE_SAMPLES = 5
+MIN_CALIBRATED_MONITOR_SAMPLES = 2
 
 
-def calculate_wilson_interval(
-    successes: int, total: int, confidence: float = 0.95
-) -> tuple[float, float]:
-    """Calculate the Wilson score confidence interval for a binomial proportion.
-
-    Returns (lower_bound, upper_bound) rounded to 4 decimal places.
-    """
+def _wilson_bounds(successes: int, total: int, confidence: float = 0.95) -> tuple[float, float]:
+    """Return unrounded Wilson score confidence interval bounds."""
     if total <= 0:
         return 0.0, 1.0
     if confidence >= 0.99:
@@ -43,12 +44,231 @@ def calculate_wilson_interval(
     denominator = 1.0 + z2 / total
     center = (p + z2 / (2.0 * total)) / denominator
     margin = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total)) / denominator
-    lower = max(0.0, center - margin)
-    upper = min(1.0, center + margin)
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def calculate_wilson_interval(
+    successes: int, total: int, confidence: float = 0.95
+) -> tuple[float, float]:
+    """Calculate the Wilson score confidence interval for a binomial proportion.
+
+    Returns (lower_bound, upper_bound) rounded to 4 decimal places.
+    """
+    lower, upper = _wilson_bounds(successes, total, confidence=confidence)
     return round(lower, 4), round(upper, 4)
 
 
-def build_distribution(runs: list[TestRun]) -> BaselineDistribution:
+def calculate_newcombe_wilson_interval(
+    baseline_passes: int,
+    baseline_total: int,
+    monitor_passes: int,
+    monitor_total: int,
+    confidence: float = 0.95,
+) -> tuple[float, float]:
+    """Calculate Newcombe-Wilson (Method 10) CI for (p_baseline - p_monitor)."""
+    if baseline_total <= 0 or monitor_total <= 0:
+        return -1.0, 1.0
+    l1, u1 = _wilson_bounds(baseline_passes, baseline_total, confidence=confidence)
+    l2, u2 = _wilson_bounds(monitor_passes, monitor_total, confidence=confidence)
+    p1 = baseline_passes / baseline_total
+    p2 = monitor_passes / monitor_total
+    diff = p1 - p2
+    lower = max(-1.0, diff - math.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2))
+    upper = min(1.0, diff + math.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2))
+    return round(lower, 4), round(upper, 4)
+
+
+def calculate_fisher_exact_less(
+    monitor_passes: int,
+    monitor_total: int,
+    baseline_passes: int,
+    baseline_total: int,
+) -> float:
+    """Compute exact one-sided Fisher p-value for H1: p_monitor < p_baseline."""
+    if baseline_total <= 0 or monitor_total <= 0:
+        return 1.0
+    total_passes = baseline_passes + monitor_passes
+    total_samples = baseline_total + monitor_total
+    denom = math.comb(total_samples, total_passes)
+    if denom == 0:
+        return 1.0
+    min_i = max(0, total_passes - baseline_total)
+    max_i = min(monitor_passes, total_passes)
+    numer = sum(
+        math.comb(baseline_total, total_passes - i) * math.comb(monitor_total, i)
+        for i in range(min_i, max_i + 1)
+    )
+    return min(1.0, max(0.0, numer / denom))
+
+
+def has_behavioral_failure(
+    evaluations: list[EvaluationResult], test: TestCase | None = None
+) -> bool:
+    """Return True if any fail-severity behavioral contract failed in a probe."""
+    if test is not None:
+        assertion_fail = any(
+            not result.passed
+            and result.severity == "fail"
+            and assertion.type not in OPERATIONAL_ASSERTIONS
+            for assertion, result in zip(test.assertions, evaluations, strict=False)
+        )
+        json_format_fail = (
+            test.output.format == "json"
+            and len(evaluations) > len(test.assertions)
+            and not evaluations[len(test.assertions)].passed
+        )
+        return assertion_fail or json_format_fail
+    return any(
+        not ev.passed and ev.severity == "fail" and ev.assertion not in OPERATIONAL_ASSERTIONS
+        for ev in evaluations
+    )
+
+
+def has_operational_failure(
+    evaluations: list[EvaluationResult], test: TestCase | None = None
+) -> bool:
+    """Return True if any fail-severity operational assertion or threshold failed."""
+    if test is not None:
+        assertion_fail = any(
+            not result.passed
+            and result.severity == "fail"
+            and assertion.type in OPERATIONAL_ASSERTIONS
+            for assertion, result in zip(test.assertions, evaluations, strict=False)
+        )
+        threshold_start = len(test.assertions) + (1 if test.output.format == "json" else 0)
+        threshold_fail = any(
+            not result.passed and result.severity == "fail"
+            for result in evaluations[threshold_start:]
+        )
+        return assertion_fail or threshold_fail
+    return any(
+        not ev.passed and ev.severity == "fail" and ev.assertion in OPERATIONAL_ASSERTIONS
+        for ev in evaluations
+    )
+
+
+def validate_distribution_integrity(dist: BaselineDistribution) -> str | None:
+    """Validate structural and numerical consistency of a BaselineDistribution."""
+    if dist.samples < 1:
+        return "baseline samples must be positive"
+    if (dist.behavioral_passes is None) != (dist.behavioral_samples is None):
+        return "behavioral_passes and behavioral_samples must both be set or omitted"
+    if dist.behavioral_samples is not None and dist.behavioral_passes is not None:
+        if dist.behavioral_samples < 1 or dist.behavioral_samples > dist.samples:
+            return "behavioral_samples is out of range for baseline sample count"
+        if dist.behavioral_passes < 0 or dist.behavioral_passes > dist.behavioral_samples:
+            return "behavioral_passes is out of range for behavioral_samples"
+    for name, counts in dist.assertion_counts.items():
+        if not isinstance(counts, dict):
+            return f"invalid assertion counts shape for '{name}'"
+        passed = counts.get("pass")
+        failed = counts.get("fail")
+        if (
+            type(passed) is not int
+            or type(failed) is not int
+            or passed < 0
+            or failed < 0
+            or (passed + failed) <= 0
+        ):
+            return f"invalid assertion counts for '{name}'"
+    for name, rate in dist.pass_rates.items():
+        if not math.isfinite(rate) or not (0.0 <= rate <= 1.0):
+            return f"invalid pass rate for '{name}'"
+    return None
+
+
+def resolve_calibrated_probe_stats(
+    dist: BaselineDistribution,
+    behavioral_assertion_names: set[str] | None = None,
+    operational_assertion_names: set[str] | None = None,
+    warn_assertion_names: set[str] | None = None,
+    legacy_behavioral_aliases: set[str] | None = None,
+    ambiguous_assertion_names: set[str] | None = None,
+    strict_identifier_mapping: bool = False,
+) -> tuple[int | None, int | None, str | None]:
+    """Extract probe-level (behavioral_passes, behavioral_samples) from a distribution.
+
+    Returns (passes, total, issue_reason).
+
+    Legacy compatibility note:
+        ``dist.assertion_counts`` is keyed by ``EvaluationResult.assertion``, which is
+        not guaranteed to equal ``Assertion.label`` (for example, threshold metrics,
+        custom evaluators, or older baselines). When ``behavioral_passes`` and
+        ``behavioral_samples`` are absent, reconstruction can succeed only when:
+        1. Each evaluation identifier in ``dist.assertion_counts`` maps unambiguously
+           to known behavioral fail-severity, operational, or warning assertions
+           from static contract metadata (when ``strict_identifier_mapping=True``).
+        2. Each behavioral fail-severity identifier was evaluated once per sample
+           (``pass + fail == dist.samples``).
+        3. At most one behavioral fail-severity identifier experienced failures, so
+           the joint probe pass count is uniquely determined.
+
+        Any unmapped, colliding, or multi-failing legacy identifier returns an issue
+        so monitoring falls back conservatively to ``insufficient_evidence``.
+    """
+    issue = validate_distribution_integrity(dist)
+    if issue is not None:
+        return None, None, issue
+    if dist.behavioral_passes is not None and dist.behavioral_samples is not None:
+        return dist.behavioral_passes, dist.behavioral_samples, None
+
+    behavioral_ids = set(behavioral_assertion_names or set()) | set(
+        legacy_behavioral_aliases or set()
+    )
+    declared_operational_ids = set(operational_assertion_names or set())
+    warn_ids = set(warn_assertion_names or set())
+
+    colliding_ids = (
+        set(ambiguous_assertion_names or set())
+        | (behavioral_ids & declared_operational_ids)
+        | (behavioral_ids & warn_ids)
+    )
+    if colliding_ids:
+        colliding = set(dist.assertion_counts) & colliding_ids
+        if colliding:
+            names = ", ".join(sorted(colliding))
+            return (
+                None,
+                None,
+                f"legacy assertion_counts contains colliding identifier(s): {names}",
+            )
+
+    default_operational_ids = set(OPERATIONAL_ASSERTIONS) - behavioral_ids
+    operational_ids = declared_operational_ids | default_operational_ids
+
+    if strict_identifier_mapping:
+        known_ids = behavioral_ids | operational_ids | warn_ids
+        unmapped = sorted(k for k in dist.assertion_counts if k not in known_ids)
+        if unmapped:
+            names = ", ".join(unmapped)
+            return (
+                None,
+                None,
+                f"legacy assertion_counts contains unmapped identifier(s): {names}",
+            )
+
+    excluded = operational_ids | warn_ids
+    behavioral_counts = {k: v for k, v in dist.assertion_counts.items() if k not in excluded}
+    if not behavioral_counts:
+        return None, None, "no behavioral assertion counts recorded in baseline distribution"
+
+    for counts in behavioral_counts.values():
+        if counts["pass"] + counts["fail"] != dist.samples:
+            return None, None, "legacy assertion_counts totals do not match baseline sample count"
+
+    failing_counts = [counts["fail"] for counts in behavioral_counts.values() if counts["fail"] > 0]
+    if not failing_counts:
+        return dist.samples, dist.samples, None
+    if len(failing_counts) == 1:
+        return dist.samples - failing_counts[0], dist.samples, None
+    return (
+        None,
+        None,
+        "legacy assertion_counts with multiple failing assertions cannot reconstruct joint probe pass rate",
+    )
+
+
+def build_distribution(runs: list[TestRun], test: TestCase | None = None) -> BaselineDistribution:
     """Build empirical BaselineDistribution from multiple calibration test runs."""
     samples = len(runs)
     if not runs:
@@ -58,6 +278,7 @@ def build_distribution(runs: list[TestRun]) -> BaselineDistribution:
     output_hashes: list[str] = []
     latencies: list[float] = []
     total_tokens: list[int] = []
+    behavioral_passes = 0
 
     for run in runs:
         output_hashes.append(hashlib.sha256(run.output.encode()).hexdigest())
@@ -73,6 +294,9 @@ def build_distribution(runs: list[TestRun]) -> BaselineDistribution:
             has_tokens = True
         if has_tokens:
             total_tokens.append(tokens)
+
+        if not has_behavioral_failure(run.evaluations, test):
+            behavioral_passes += 1
 
         for ev in run.evaluations:
             counts = assertion_counts.setdefault(ev.assertion, {"pass": 0, "fail": 0})
@@ -104,6 +328,8 @@ def build_distribution(runs: list[TestRun]) -> BaselineDistribution:
         samples=samples,
         pass_rates=pass_rates,
         assertion_counts=assertion_counts,
+        behavioral_passes=behavioral_passes,
+        behavioral_samples=samples,
         output_hashes=unique_hashes,
         latency_p50_ms=latency_p50,
         latency_p95_ms=latency_p95,
@@ -117,12 +343,14 @@ def baseline_from_report(
     git_sha: str | None = None,
     prompt_hash: str | None = None,
     runs_by_test: dict[str, list[TestRun]] | None = None,
+    tests_by_id: dict[str, TestCase] | None = None,
 ) -> Baseline:
     tests: dict[str, BaselineTest] = {}
     for run in report.tests:
         dist: BaselineDistribution | None = None
         if runs_by_test and run.test_id in runs_by_test and len(runs_by_test[run.test_id]) > 1:
-            dist = build_distribution(runs_by_test[run.test_id])
+            test_case = tests_by_id.get(run.test_id) if tests_by_id else None
+            dist = build_distribution(runs_by_test[run.test_id], test=test_case)
 
         tests[run.test_id] = BaselineTest(
             output_hash=hashlib.sha256(run.output.encode()).hexdigest(),
@@ -161,6 +389,7 @@ def write_baseline(
     git_sha: str | None = None,
     prompt_hash: str | None = None,
     runs_by_test: dict[str, list[TestRun]] | None = None,
+    tests_by_id: dict[str, TestCase] | None = None,
 ) -> None:
     if path.exists() and not force:
         raise BaselineError(f"Baseline already exists: {path}. Use --force to replace it.")
@@ -177,6 +406,7 @@ def write_baseline(
         git_sha=git_sha,
         prompt_hash=prompt_hash,
         runs_by_test=runs_by_test,
+        tests_by_id=tests_by_id,
     )
     content = baseline_obj.model_dump_json(indent=2) + "\n"
     atomic_write(path, content)
