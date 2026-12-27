@@ -483,3 +483,50 @@ def test_validate_handles_encrypted_and_unsupported_compression_zips(tmp_path: P
         with pytest.raises(PromptDriftError, match="not a valid supported zip archive"):
             validate_bundle_archive(bad_comp)
     assert real_open is not None
+
+
+def test_bundle_validate_handles_inline_prompt_text_outside_bundle(
+    project_with_snapshot, tmp_path: Path, monkeypatch
+):
+    """Regression: inline prompt_text case outside bundle must not crash bundle validate with TypeError."""
+    config, config_file, snapshot = project_with_snapshot
+    bundle_out = tmp_path / "subset.zip"
+    export_snapshot_bundle(config_file, snapshot.run_id, bundle_out, scenario_ids=["greeting"])
+
+    # Simulate a suite containing an inline prompt_text case (prompt=None) outside the bundle.
+    class InlineTestCase:
+        def __init__(self, test_id: str, prompt_text: str):
+            self.id = test_id
+            self.prompt = None
+            self.prompt_text = prompt_text
+            self.variables = {"name": "World"}
+            self.assertions = []
+            self.thresholds = {}
+            self.output = config.tests[0].output
+            self.request_envelope = None
+
+        def model_dump(self, mode: str = "json"):
+            return {"thresholds": {}}
+
+    active_with_inline = config.model_copy(deep=True)
+    active_with_inline.tests = [
+        config.tests[0],
+        InlineTestCase("inline_outside", "Inline greeting for {{ name }}"),  # type: ignore[list-item]
+    ]
+
+    monkeypatch.setattr(
+        "promptdrift.engine.suite.resolve_suite",
+        lambda cfg, cfg_path: (active_with_inline, {}),
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        ["bundle", "validate", str(bundle_out), "--config", str(config_file), "--json"],
+    )
+    # Must produce a valid JSON compatibility report (exit 1 due to config/collision, not TypeError crash).
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    payload = json.loads(res.output)
+    assert payload["run_id"] == snapshot.run_id
+    assert payload["selected_case_ids"] == ["greeting"]
+    assert payload["missing_in_bundle"] == ["inline_outside"]

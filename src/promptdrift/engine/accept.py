@@ -5,12 +5,40 @@ from __future__ import annotations
 from pathlib import Path
 
 from promptdrift.engine.baseline import baseline_from_report
-from promptdrift.errors import BaselineError, PromptDriftError
+from promptdrift.errors import BaselineError, PromptDriftError, TemplateError
 from promptdrift.impact import ImpactRadiusReport
-from promptdrift.models import Config
+from promptdrift.models import Config, TestCase
 from promptdrift.models.baseline import Baseline, BaselineTest
 from promptdrift.models.provenance import Provenance
 from promptdrift.models.result import RegressionReport
+
+
+def _render_test_prompt(active: Config, config_path: Path, test: TestCase) -> str:
+    """Render a test prompt from file or inline prompt_text without crashing on None paths."""
+    from promptdrift.templates import render_prompt
+
+    if test.prompt is not None:
+        return render_prompt(active.resolve_path(config_path, test.prompt), test.variables)
+
+    prompt_text = getattr(test, "prompt_text", None)
+    if prompt_text is not None:
+        from jinja2 import StrictUndefined, meta
+        from jinja2.sandbox import SandboxedEnvironment
+
+        source = str(prompt_text)
+        environment = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
+        try:
+            parsed = environment.parse(source)
+            missing = sorted(meta.find_undeclared_variables(parsed) - test.variables.keys())
+            if missing:
+                raise TemplateError("Missing prompt variables: " + ", ".join(missing))
+            return environment.from_string(source).render(**test.variables)
+        except TemplateError:
+            raise
+        except Exception as exc:
+            raise TemplateError(f"Unable to render inline prompt for '{test.id}': {exc}") from exc
+
+    raise TemplateError(f"Test '{test.id}' has neither a prompt file nor inline prompt_text.")
 
 
 def selective_accept(
@@ -166,13 +194,12 @@ def accept_from_snapshot(
     failing_cases: list[str] = []
 
     from promptdrift.engine.provenance import fingerprint
-    from promptdrift.templates import render_prompt
 
     current_provenance: dict[str, Provenance] = {
         test.id: fingerprint(
             active,
             test,
-            render_prompt(active.resolve_path(config_path, test.prompt), test.variables),
+            _render_test_prompt(active, config_path, test),
         )
         for test in active.tests
     }
@@ -276,7 +303,6 @@ def preview_bundle_compatibility(
         snapshot_path,
         validate_bundle_archive,
     )
-    from promptdrift.templates import render_prompt
 
     manifest, snapshot = validate_bundle_archive(bundle_path)
     active, _ = resolve_suite(config, config_path)
@@ -307,9 +333,10 @@ def preview_bundle_compatibility(
         test.id: fingerprint(
             active,
             test,
-            render_prompt(active.resolve_path(config_path, test.prompt), test.variables),
+            _render_test_prompt(active, config_path, test),
         )
         for test in active.tests
+        if test.id in bundle_case_ids
     }
 
     provenance_mismatches: list[str] = []
