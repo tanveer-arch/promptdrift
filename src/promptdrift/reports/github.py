@@ -8,6 +8,14 @@ from promptdrift.models import RegressionReport
 MARKER = "<!-- promptdrift-report -->"
 
 
+def _flatten_newlines(value: str) -> str:
+    return value.replace("\r\n", "<br>").replace("\r", "<br>").replace("\n", "<br>")
+
+
+def _escape_table_cell(value: str) -> str:
+    return _flatten_newlines(value).replace("|", "\\|")
+
+
 def github_markdown(report: RegressionReport, impact: ImpactRadiusReport | None = None) -> str:
     if impact is not None:
         return github_impact_markdown(impact)
@@ -22,8 +30,9 @@ def github_markdown(report: RegressionReport, impact: ImpactRadiusReport | None 
     icons = {"PASS": "✅", "WARN": "⚠️", "FAIL": "❌"}
     for test in report.tests:
         failed = next((item for item in test.evaluations if not item.passed), None)
+        reason = failed.reason if failed else "All assertions passed"
         rows.append(
-            f"| {test.test_id} | {icons.get(test.status, '❓')} | {(failed.reason if failed else 'All assertions passed')} |"
+            f"| {_escape_table_cell(test.test_id)} | {icons.get(test.status, '❓')} | {_escape_table_cell(reason)} |"
         )
     return "\n".join(
         [
@@ -61,7 +70,9 @@ def github_impact_markdown(impact: ImpactRadiusReport) -> str:
     if regressions:
         reg_section.append("### Regressions")
         for s in regressions:
-            reg_section.append(f"- `{s.scenario_id}` — {s.details}")
+            reg_section.append(
+                f"- `{_flatten_newlines(s.scenario_id)}` — {_flatten_newlines(s.details)}"
+            )
         reg_section.append("")
 
     changed_valid = [s for s in impact.scenarios if s.classification == "CHANGED_BUT_VALID"]
