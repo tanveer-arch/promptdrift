@@ -9,12 +9,22 @@ from promptdrift.engine.baseline import (
     resolve_calibrated_probe_stats,
     validate_distribution_integrity,
 )
-from promptdrift.errors import BaselineError, PromptDriftError
+from promptdrift.errors import BaselineError, PromptDriftError, TemplateError
 from promptdrift.impact import ImpactRadiusReport
-from promptdrift.models import Config
+from promptdrift.models import Config, TestCase
 from promptdrift.models.baseline import Baseline, BaselineDistribution, BaselineTest
 from promptdrift.models.provenance import Provenance
 from promptdrift.models.result import RegressionReport
+
+
+def _render_test_prompt(active: Config, config_path: Path, test: TestCase) -> str:
+    from promptdrift.templates import render_prompt, render_prompt_text
+
+    if getattr(test, "prompt_text", None) is not None:
+        return render_prompt_text(test.prompt_text, test.variables)
+    if test.prompt is not None:
+        return render_prompt(active.resolve_path(config_path, test.prompt), test.variables)
+    raise TemplateError(f"Test '{test.id}' has neither a prompt file nor inline prompt_text.")
 
 
 def _provenance_compatible(before: Provenance | None, after: Provenance | None) -> bool:
