@@ -8,8 +8,28 @@ from pathlib import Path
 
 
 class GitContext:
+    """Git queries for one run.
+
+    Changed-files and repo-root results are cached on the instance: a
+    context is a run-scoped snapshot, so repeated queries in one process
+    (for example per case) do not respawn the same git subprocesses.
+    Call clear_cache() before reusing a context after the worktree or
+    HEAD may have changed; a fresh context always queries git again.
+    """
+
     def __init__(self, root: Path | None = None) -> None:
         self.root = root or self._find_git_root()
+        self._is_git_repo_cache: bool | None = None
+        self._repo_root_cache: Path | None = None
+        self._repo_root_cached = False
+        self._changed_files_cache: dict[str | None, tuple[str, ...]] = {}
+
+    def clear_cache(self) -> None:
+        """Drop cached git results so the next query re-reads the worktree."""
+        self._is_git_repo_cache = None
+        self._repo_root_cache = None
+        self._repo_root_cached = False
+        self._changed_files_cache.clear()
 
     @staticmethod
     def _find_git_root() -> Path:
@@ -25,6 +45,8 @@ class GitContext:
             return Path(".").resolve()
 
     def is_git_repo(self) -> bool:
+        if self._is_git_repo_cache is not None:
+            return self._is_git_repo_cache
         try:
             res = subprocess.run(
                 ["git", "rev-parse", "--is-inside-work-tree"],
@@ -32,12 +54,15 @@ class GitContext:
                 capture_output=True,
                 text=True,
             )
-            return res.returncode == 0 and res.stdout.strip() == "true"
+            self._is_git_repo_cache = res.returncode == 0 and res.stdout.strip() == "true"
         except (subprocess.CalledProcessError, FileNotFoundError):
-            return False
+            self._is_git_repo_cache = False
+        return self._is_git_repo_cache
 
     def get_repo_root(self) -> Path | None:
         """Find the worktree root from this context, independently of the shell cwd."""
+        if self._repo_root_cached:
+            return self._repo_root_cache
         try:
             res = subprocess.run(
                 ["git", "rev-parse", "--show-toplevel"],
@@ -46,9 +71,11 @@ class GitContext:
                 encoding="utf-8",
                 check=True,
             )
-            return Path(res.stdout.strip()).resolve()
+            self._repo_root_cache = Path(res.stdout.strip()).resolve()
         except (subprocess.CalledProcessError, FileNotFoundError):
-            return None
+            self._repo_root_cache = None
+        self._repo_root_cached = True
+        return self._repo_root_cache
 
     def get_current_branch(self) -> str | None:
         try:
@@ -77,8 +104,17 @@ class GitContext:
             return None
 
     def get_changed_files(self, base_ref: str | None = None) -> list[str]:
-        """Return worktree-root-relative paths changed since base_ref, or staged/unstaged."""
+        """Return worktree-root-relative paths changed since base_ref, or staged/unstaged.
+
+        Cached per base_ref on this instance; see the class docstring for
+        the invalidation contract. A copy is returned so callers cannot
+        mutate the cached result.
+        """
+        cached = self._changed_files_cache.get(base_ref)
+        if cached is not None:
+            return list(cached)
         if not self.is_git_repo():
+            self._changed_files_cache[base_ref] = ()
             return []
 
         changed: set[str] = set()
@@ -142,7 +178,9 @@ class GitContext:
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
 
-        return sorted(list(changed))
+        result = tuple(sorted(changed))
+        self._changed_files_cache[base_ref] = result
+        return list(result)
 
     def compute_prompt_hash(self, prompt_paths: list[Path]) -> str | None:
         """Compute deterministic SHA-256 hash of referenced prompt file contents.
