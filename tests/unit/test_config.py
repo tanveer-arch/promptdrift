@@ -125,6 +125,35 @@ class TestConfigValidation:
         with pytest.raises(ConfigError, match="Exactly one"):
             load_config(path)
 
+    @pytest.mark.parametrize(
+        ("assertion_type", "expected_message"),
+        [
+            ("contains_all", "non-empty list of strings"),
+            ("contains_any", "non-empty list of strings"),
+            ("not_contains", "scalar value, not a collection"),
+        ],
+    )
+    def test_rejects_empty_list_assertions(self, tmp_path, assertion_type, expected_message):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\ntests:\n"
+            "  - id: hello\n    prompt: hello.txt\n"
+            f"    assertions:\n      - {{type: {assertion_type}, value: []}}\n"
+        )
+        with pytest.raises(ConfigError, match=expected_message):
+            load_config(path)
+
+    @pytest.mark.parametrize("raw_value", ["[forbidden]", "{a: b}"])
+    def test_rejects_collection_not_contains_assertion(self, tmp_path, raw_value):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\ntests:\n"
+            "  - id: hello\n    prompt: hello.txt\n"
+            f"    assertions:\n      - {{type: not_contains, value: {raw_value}}}\n"
+        )
+        with pytest.raises(ConfigError, match="not_contains assertions require a scalar value"):
+            load_config(path)
+
 
 class TestConfigErrors:
     def test_missing_file(self, tmp_path):
