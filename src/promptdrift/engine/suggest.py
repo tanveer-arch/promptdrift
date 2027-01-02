@@ -60,7 +60,7 @@ def suggest_assertions_for_scenario(
     min_len = min(lengths)
     max_len = max(lengths)
 
-    safe_min = max(5, int(min_len * 0.7))
+    safe_min = max(min(5, min_len) if min_len > 0 else 0, int(min_len * 0.7))
     safe_max = max(int(max_len * 1.5), safe_min + 50)
     assertions.append(Assertion(type="min_length", value=safe_min, severity="fail"))
     assertions.append(Assertion(type="max_length", value=safe_max, severity="warn"))
