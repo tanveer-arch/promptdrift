@@ -14,6 +14,7 @@ from promptdrift.models.result import ModelResponse
 from promptdrift.models.test import RequestEnvelope
 
 ENVELOPE_COMPONENTS = ("system", "tools", "retrieval_context", "uncaptured")
+SYSTEM_PROMPT_PROVIDERS = frozenset({"anthropic", "gemini"})
 # Exact matches after lowercasing and removing "-"/"_"; substrings would catch e.g. max_tokens.
 CREDENTIAL_KEYS = frozenset(
     {
@@ -78,6 +79,13 @@ def fingerprint(config: Config, test: TestCase, prompt: str) -> Provenance:
         "ollama": "http://localhost:11434",
         "mock": "",
     }[config.provider.type]
+    provider_payload: dict[str, str] = {
+        "type": config.provider.type,
+        "model": config.provider.model,
+        "endpoint": (config.provider.base_url or default_url).rstrip("/"),
+    }
+    if config.provider.type in SYSTEM_PROMPT_PROVIDERS and config.provider.system:
+        provider_payload["system"] = config.provider.system
     return Provenance(
         input_hash=digest(prompt),
         configuration_hash=digest(config.defaults.model_dump(mode="json")),
@@ -88,13 +96,7 @@ def fingerprint(config: Config, test: TestCase, prompt: str) -> Provenance:
                 "output": test.output.model_dump(mode="json"),
             }
         ),
-        provider_hash=digest(
-            {
-                "type": config.provider.type,
-                "model": config.provider.model,
-                "endpoint": (config.provider.base_url or default_url).rstrip("/"),
-            }
-        ),
+        provider_hash=digest(provider_payload),
         engine_version=__version__,
         envelope_hashes=envelope_hashes(test.request_envelope),
     )

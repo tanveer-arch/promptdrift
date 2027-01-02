@@ -340,3 +340,152 @@ def test_legacy_envelope_without_version_field_defaults_to_v1():
     )
     assert legacy.version == 1
     assert envelope_hashes(legacy) is not None
+
+
+@pytest.mark.parametrize("provider_type", ["anthropic", "gemini"])
+def test_provider_system_prompt_affects_provider_hash_only(provider_type):
+    base = Config.model_validate(
+        {
+            "provider": {"type": provider_type, "model": "test-model"},
+            "tests": [{"id": "t1", "prompt_text": "Check policy"}],
+        }
+    )
+    empty = base.model_copy(update={"provider": base.provider.model_copy(update={"system": ""})})
+    with_system = base.model_copy(
+        update={"provider": base.provider.model_copy(update={"system": "Return valid JSON."})}
+    )
+    changed_system = base.model_copy(
+        update={"provider": base.provider.model_copy(update={"system": "Reply in prose."})}
+    )
+
+    p_base = fingerprint(base, base.tests[0], "Check policy")
+    p_empty = fingerprint(empty, empty.tests[0], "Check policy")
+    p_with = fingerprint(with_system, with_system.tests[0], "Check policy")
+    p_changed = fingerprint(changed_system, changed_system.tests[0], "Check policy")
+
+    # Unset and empty system prompts are not sent by adapters and keep identical hashes.
+    assert p_empty == p_base
+    # Adding or editing provider.system changes only provider_hash.
+    assert p_with.provider_hash != p_base.provider_hash
+    assert p_changed.provider_hash != p_with.provider_hash
+    for unchanged in ("input_hash", "configuration_hash", "contract_hash", "engine_version"):
+        assert getattr(p_with, unchanged) == getattr(p_base, unchanged)
+        assert getattr(p_changed, unchanged) == getattr(p_with, unchanged)
+
+
+@pytest.mark.parametrize("provider_type", ["openai", "ollama", "mock"])
+def test_provider_system_prompt_ignored_in_hash_for_non_supporting_providers(provider_type):
+    base = Config.model_validate(
+        {
+            "provider": {"type": provider_type, "model": "test-model"},
+            "tests": [{"id": "t1", "prompt_text": "Check policy"}],
+        }
+    )
+    with_system = base.model_copy(
+        update={"provider": base.provider.model_copy(update={"system": "Return valid JSON."})}
+    )
+    changed_system = base.model_copy(
+        update={"provider": base.provider.model_copy(update={"system": "Reply in prose."})}
+    )
+
+    p_base = fingerprint(base, base.tests[0], "Check policy")
+    p_with = fingerprint(with_system, with_system.tests[0], "Check policy")
+    p_changed = fingerprint(changed_system, changed_system.tests[0], "Check policy")
+
+    assert p_with == p_base
+    assert p_changed == p_base
+
+
+def test_monitor_attributes_provider_system_change_instead_of_model_drift(tmp_path, monkeypatch):
+    from promptdrift.models.result import ModelResponse
+    from promptdrift.providers.anthropic import AnthropicProvider
+
+    def fake_complete(self, prompt, *, temperature, max_output_tokens):
+        out = '{"ok": true}' if self.config.system == "Return JSON." else "Plain text"
+        return ModelResponse(
+            output=out,
+            latency_ms=5.0,
+            model=self.config.model,
+            provider="anthropic",
+            input_tokens=4,
+            output_tokens=2,
+        )
+
+    monkeypatch.setattr(AnthropicProvider, "complete", fake_complete)
+
+    (tmp_path / "prompt.txt").write_text("Check policy", encoding="utf-8")
+    cfg = Config.model_validate(
+        {
+            "version": 2,
+            "provider": {
+                "type": "anthropic",
+                "model": "claude-3-5-sonnet-20241022",
+                "system": "Return JSON.",
+            },
+            "tests": [
+                {
+                    "id": "format-check",
+                    "prompt": "prompt.txt",
+                    "assertions": [{"type": "json_valid"}],
+                }
+            ],
+        }
+    )
+    cfg_path = tmp_path / "promptdrift.yaml"
+    cfg_path.write_text(json.dumps(cfg.model_dump(mode="json")), encoding="utf-8")
+    baseline_path = tmp_path / cfg.baseline.path
+    write_baseline(baseline_path, run_suite(cfg, cfg_path))
+
+    # Changing only provider.system must not trigger observed_model_drift.
+    cfg.provider.system = "Reply in plain prose."
+    report = monitor_suite(cfg, cfg_path, samples=2, persist_snapshot=False)
+    case = report.tests[0]
+    assert case.diagnosis == "provider_changed"
+    assert "provider_hash differs from the accepted baseline." in case.evidence
+    assert "Return JSON." not in baseline_path.read_text(encoding="utf-8")
+    assert "Reply in plain prose." not in report.model_dump_json()
+
+
+def test_monitor_attributes_removed_provider_system_prompt(tmp_path, monkeypatch):
+    from promptdrift.models.result import ModelResponse
+    from promptdrift.providers.gemini import GeminiProvider
+
+    def fake_complete(self, prompt, *, temperature, max_output_tokens):
+        out = '{"ok": true}' if self.config.system else "Plain text"
+        return ModelResponse(
+            output=out,
+            latency_ms=5.0,
+            model=self.config.model,
+            provider="gemini",
+            input_tokens=4,
+            output_tokens=2,
+        )
+
+    monkeypatch.setattr(GeminiProvider, "complete", fake_complete)
+
+    (tmp_path / "prompt.txt").write_text("Check policy", encoding="utf-8")
+    cfg = Config.model_validate(
+        {
+            "version": 2,
+            "provider": {
+                "type": "gemini",
+                "model": "gemini-2.0-flash",
+                "system": "Return JSON.",
+            },
+            "tests": [
+                {
+                    "id": "format-check",
+                    "prompt": "prompt.txt",
+                    "assertions": [{"type": "json_valid"}],
+                }
+            ],
+        }
+    )
+    cfg_path = tmp_path / "promptdrift.yaml"
+    cfg_path.write_text(json.dumps(cfg.model_dump(mode="json")), encoding="utf-8")
+    write_baseline(tmp_path / cfg.baseline.path, run_suite(cfg, cfg_path))
+
+    cfg.provider.system = None
+    case = monitor_suite(cfg, cfg_path, samples=2, persist_snapshot=False).tests[0]
+    assert case.diagnosis == "provider_changed"
+    assert "provider_hash differs from the accepted baseline." in case.evidence
