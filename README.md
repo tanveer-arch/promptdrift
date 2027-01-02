@@ -85,6 +85,12 @@ PromptDrift provides two distinct workflows:
 1. **`check` mode (PRs):** *Did the repository change?* Run this in CI on Pull Requests to ensure your intentional prompt or configuration changes don't break existing contracts.
 2. **`monitor` mode (Scheduled):** *Did the behavior change even though the monitored inputs stayed the same?* Schedule this to run repeatedly (e.g., daily) against an idle repository to catch silent provider drift.
 
+## Paired provider experiments
+
+Compare a control and candidate with frozen scenario inputs, one shared request
+budget and a content-free pair manifest. See the [paired experiment guide](docs/experiments.md)
+for configuration, CLI usage and interpretation.
+
 ## What PromptDrift Detects
 
 PromptDrift uses deterministic heuristics, not statistical guesswork. 
