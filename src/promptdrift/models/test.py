@@ -17,6 +17,8 @@ ASSERTION_TYPES = {
     "not_contains",
     "contains_all",
     "contains_any",
+    "starts_with",
+    "ends_with",
     "regex",
     "not_regex",
     "json_valid",
@@ -40,6 +42,8 @@ class Assertion(BaseModel):
         "not_contains",
         "contains_all",
         "contains_any",
+        "starts_with",
+        "ends_with",
         "regex",
         "not_regex",
         "json_valid",
@@ -112,6 +116,11 @@ class Assertion(BaseModel):
             or not all(isinstance(item, str) for item in self.value)
         ):
             raise ValueError(f"{self.type} assertions require a non-empty list of strings")
+        if self.type in {"starts_with", "ends_with"}:
+            if isinstance(self.value, bool) or not isinstance(self.value, (str, int, float)):
+                raise ValueError(f"{self.type} assertions require a string or numeric value")
+            if isinstance(self.value, float) and not math.isfinite(self.value):
+                raise ValueError(f"{self.type} assertions require a finite value")
         if self.type in {"regex", "not_regex"}:
             try:
                 re.compile(str(self.value))

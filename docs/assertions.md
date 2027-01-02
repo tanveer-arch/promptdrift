@@ -69,6 +69,28 @@ Passes if **at least one** string in the list appears somewhere in the output.
 
 Both require a non-empty list of strings as `value` and match case-sensitively, like `contains`. Empty lists are rejected during configuration validation.
 
+### `starts_with`
+
+Passes if the output begins with the expected prefix string (case-sensitive).
+
+```yaml
+- type: starts_with
+  value: "Assistant: "
+```
+
+**Use case:** Enforcing structured conversational prefixes, greetings, or opening delimiters (e.g., `"<json>"`, `"Hello, "`).
+
+### `ends_with`
+
+Passes if the output ends with the expected suffix string (case-sensitive).
+
+```yaml
+- type: ends_with
+  value: "."
+```
+
+**Use case:** Ensuring outputs terminate cleanly with required punctuation, trailing newlines (`"\n"`), or closing markers (`"```"`).
+
 ## Pattern Assertions
 
 ### `regex`
