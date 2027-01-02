@@ -90,7 +90,7 @@ tests:
 | `model` | string | No | `"mock"` | Model name or identifier |
 | `api_key_env` | string | No | `null` | Environment variable holding the API key |
 | `base_url` | string | No | `null` | Custom API endpoint URL |
-| `system` | string | No | `null` | Anthropic only. Optional system prompt sent in the `system` field |
+| `system` | string | No | `null` | Optional system prompt sent by Anthropic (`system`) and Gemini (`systemInstruction`). Included in `provider_hash` provenance when non-empty |
 | `resilience` | object | No | See below | Shared retry, timeout, concurrency and request-budget settings |
 
 ### Provider Resilience & Request Budget
