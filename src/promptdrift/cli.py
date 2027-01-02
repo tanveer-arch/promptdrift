@@ -621,6 +621,52 @@ def test(
 
 
 @app.command()
+def experiment(
+    settings: Annotated[Path, typer.Option("--experiment", help="Paired experiment YAML.")],
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("promptdrift.yaml"),
+    output: Annotated[Path, typer.Option("--output")] = Path("promptdrift-experiment.json"),
+) -> None:
+    """Run control/candidate pairs and write a content-free JSON manifest."""
+    from .engine.experiment import run_experiment
+    from .storage.experiments import load_experiment, write_experiment
+
+    try:
+        loaded, config_path = load_config(config)
+        loaded, _ = resolve_suite(loaded, config_path)
+        paired = load_experiment(settings)
+        protected = {
+            config_path,
+            settings.resolve(),
+            loaded.resolve_path(config_path, loaded.baseline.path).resolve(),
+            loaded.resolve_path(
+                config_path,
+                loaded.scenarios.file if loaded.scenarios else ".promptdrift/scenarios.json",
+            ).resolve(),
+            *(
+                loaded.resolve_path(config_path, case.prompt).resolve()
+                for case in loaded.tests
+                if case.prompt is not None
+            ),
+        }
+        if output.resolve() in protected:
+            raise ConfigError("Experiment output must not overwrite suite inputs or a baseline.")
+        report = run_experiment(loaded, config_path, paired)
+        write_experiment(report, output)
+    except PromptDriftError as error:
+        _exit_error(error)
+        return
+    typer.echo(f"Requests: {report.requests_used}/{report.request_budget}")
+    for status, count in report.counts.items():
+        typer.echo(f"{status}: {count}")
+    typer.echo("Single observations; no statistical significance is inferred.")
+    typer.echo(f"Manifest: {output}")
+    if report.counts["failed"] or report.counts["incomparable"]:
+        raise typer.Exit(code=3)
+    if report.counts["regression"] or report.counts["mixed"]:
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def baseline(
     config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
         "promptdrift.yaml"
