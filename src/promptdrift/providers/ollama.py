@@ -35,14 +35,17 @@ class OllamaProvider(Provider):
         start = self.executor.clock()
 
         def _attempt(timeout: float) -> ModelResponse:
+            body: dict[str, object] = {
+                "model": self.config.model,
+                "prompt": prompt,
+                "stream": False,
+                "options": {"temperature": temperature, "num_predict": max_output_tokens},
+            }
+            if self.config.system:
+                body["system"] = self.config.system
             response = httpx.post(
                 (self.config.base_url or "http://localhost:11434").rstrip("/") + "/api/generate",
-                json={
-                    "model": self.config.model,
-                    "prompt": prompt,
-                    "stream": False,
-                    "options": {"temperature": temperature, "num_predict": max_output_tokens},
-                },
+                json=body,
                 timeout=timeout,
             )
             response.raise_for_status()
@@ -71,16 +74,19 @@ class OllamaProvider(Provider):
         start = self.executor.clock()
 
         async def _attempt(timeout: float) -> ModelResponse:
+            body: dict[str, object] = {
+                "model": self.config.model,
+                "prompt": prompt,
+                "stream": False,
+                "options": {"temperature": temperature, "num_predict": max_output_tokens},
+            }
+            if self.config.system:
+                body["system"] = self.config.system
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(
                     (self.config.base_url or "http://localhost:11434").rstrip("/")
                     + "/api/generate",
-                    json={
-                        "model": self.config.model,
-                        "prompt": prompt,
-                        "stream": False,
-                        "options": {"temperature": temperature, "num_predict": max_output_tokens},
-                    },
+                    json=body,
                 )
                 response.raise_for_status()
                 payload = response.json()
