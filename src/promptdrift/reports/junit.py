@@ -228,7 +228,7 @@ def write_junit_report(
             "testcase",
             {
                 "classname": "promptdrift",
-                "name": test.test_id,
+                "name": _xml_safe_text(test.test_id),
                 "time": f"{test.latency_ms / 1000:.3f}",
             },
         )

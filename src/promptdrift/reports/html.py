@@ -30,12 +30,12 @@ def write_html_report(
 
     if impact:
         git_info = (
-            f"Git SHA: <strong>{impact.current_git_sha[:8]}</strong>"
+            f"Git SHA: <strong>{html.escape(impact.current_git_sha[:8])}</strong>"
             if impact.current_git_sha
             else ""
         )
         prompt_info = (
-            f"Prompt Hash: <strong>{impact.current_prompt_hash[:8]}</strong>"
+            f"Prompt Hash: <strong>{html.escape(impact.current_prompt_hash[:8])}</strong>"
             if impact.current_prompt_hash
             else ""
         )
@@ -59,7 +59,7 @@ def write_html_report(
             rows += (
                 f"<tr>"
                 f"<td>{html.escape(s.scenario_id)}</td>"
-                f'<td style="color:{color};font-weight:600">{s.classification}</td>'
+                f'<td style="color:{color};font-weight:600">{html.escape(s.classification)}</td>'
                 f"<td>{html.escape(s.details)}</td>"
                 f"<td>{s.latency_delta_ms:+.0f}ms</td>"
                 f"</tr>\n"
@@ -81,7 +81,7 @@ def write_html_report(
             rows += (
                 f"<tr>"
                 f"<td>{html.escape(test.test_id)}</td>"
-                f'<td style="color:{color};font-weight:600">{test.status}</td>'
+                f'<td style="color:{color};font-weight:600">{html.escape(test.status)}</td>'
                 f"<td>{reason}</td>"
                 f"<td>{test.latency_ms:.0f}ms</td>"
                 f"</tr>\n"
@@ -153,7 +153,7 @@ def write_html_report(
 </head>
 <body>
 <h1>PromptDrift Report</h1>
-<p class="meta">{report.provider} / {html.escape(report.model)} &middot; {report.duration_ms:.0f}ms total</p>
+<p class="meta">{html.escape(report.provider)} / {html.escape(report.model)} &middot; {report.duration_ms:.0f}ms total</p>
 {summary_html}
 <table>
 {table_headers}
