@@ -88,7 +88,7 @@ def orchestrate_check(
     # Only select cases when every change maps to a known prompt. Otherwise run all.
     if selective and changed_paths and changed_paths <= set(prompt_paths_by_id.values()):
         affected: list[TestCase] = [
-            test for test in tests if prompt_paths_by_id[test.id] in changed_paths
+            test for test in tests if prompt_paths_by_id.get(test.id) in changed_paths
         ]
         skipped_ids = {t.id for t in tests} - {t.id for t in affected}
         selected_tests = affected
