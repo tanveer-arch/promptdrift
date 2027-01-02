@@ -373,6 +373,29 @@ def test_provider_system_prompt_affects_provider_hash_only(provider_type):
         assert getattr(p_changed, unchanged) == getattr(p_with, unchanged)
 
 
+@pytest.mark.parametrize("provider_type", ["openai", "ollama", "mock"])
+def test_provider_system_prompt_ignored_in_hash_for_non_supporting_providers(provider_type):
+    base = Config.model_validate(
+        {
+            "provider": {"type": provider_type, "model": "test-model"},
+            "tests": [{"id": "t1", "prompt_text": "Check policy"}],
+        }
+    )
+    with_system = base.model_copy(
+        update={"provider": base.provider.model_copy(update={"system": "Return valid JSON."})}
+    )
+    changed_system = base.model_copy(
+        update={"provider": base.provider.model_copy(update={"system": "Reply in prose."})}
+    )
+
+    p_base = fingerprint(base, base.tests[0], "Check policy")
+    p_with = fingerprint(with_system, with_system.tests[0], "Check policy")
+    p_changed = fingerprint(changed_system, changed_system.tests[0], "Check policy")
+
+    assert p_with == p_base
+    assert p_changed == p_base
+
+
 def test_monitor_attributes_provider_system_change_instead_of_model_drift(tmp_path, monkeypatch):
     from promptdrift.models.result import ModelResponse
     from promptdrift.providers.anthropic import AnthropicProvider
