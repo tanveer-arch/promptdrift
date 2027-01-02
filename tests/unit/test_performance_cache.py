@@ -16,7 +16,7 @@ import pytest
 
 from promptdrift.errors import TemplateError
 from promptdrift.git import GitContext
-from promptdrift.templates import _compiled, render_prompt_text
+from promptdrift.templates import _compiled, render_prompt, render_prompt_text
 
 
 def _init_repo(path):
@@ -128,6 +128,24 @@ class TestTemplateCache:
         assert render_prompt_text("Braces {like} this are fine.", {}) == (
             "Braces {like} this are fine."
         )
+
+    def test_plain_prompt_newlines_match_jinja(self):
+        # Fast path must preserve Jinja's CRLF/CR to LF conversion and
+        # removal of one trailing newline, or provider inputs and
+        # provenance hashes change for unchanged prompts.
+        assert render_prompt_text("Answer.\n", {}) == "Answer."
+        assert render_prompt_text("Answer.\r\n", {}) == "Answer."
+        assert render_prompt_text("Answer.\r", {}) == "Answer."
+        assert render_prompt_text("a\r\nb", {}) == "a\nb"
+        assert render_prompt_text("a\rb", {}) == "a\nb"
+        assert render_prompt_text("a\n\n", {}) == "a\n"
+
+    def test_plain_prompt_file_newlines_match_jinja(self, tmp_path):
+        prompt = tmp_path / "prompt.txt"
+        prompt.write_bytes(b"Answer.\r\n")
+        assert render_prompt(prompt, {}) == "Answer."
+        prompt.write_bytes(b"a\r\nb\r\n")
+        assert render_prompt(prompt, {}) == "a\nb"
 
     def test_repeated_source_reuses_compiled_template(self):
         _compiled.cache_clear()

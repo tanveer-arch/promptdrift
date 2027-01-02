@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import statistics
 import subprocess
 import tempfile
 import time
@@ -24,8 +26,28 @@ from promptdrift.engine.runner import run_suite
 from promptdrift.git import GitContext
 from promptdrift.models import Config
 
+# Inherited repository-location settings would make git operate on some
+# other repository despite cwd=tmp, including in production helpers that
+# spawn git during the timed runs. Drop them for the whole process.
+_GIT_LOCATION_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+)
+
+
+def _isolate_git_env() -> None:
+    for name in _GIT_LOCATION_VARS:
+        os.environ.pop(name, None)
+
 
 def build_suite(cases: int) -> tuple[Config, Path]:
+    _isolate_git_env()
     tmp = Path(tempfile.mkdtemp(prefix="promptdrift-profile-"))
     subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
     subprocess.run(["git", "config", "user.email", "profile@example.invalid"], cwd=tmp, check=True)
@@ -42,6 +64,9 @@ def build_suite(cases: int) -> tuple[Config, Path]:
             }
         )
     config = Config.model_validate({"provider": {"type": "mock", "model": "echo"}, "tests": tests})
+    # Generated artifacts must not count as changed files, or the selective
+    # check sees a non-prompt change and falls back to the full suite.
+    (tmp / ".gitignore").write_text(f"{config.baseline.path}\n.promptdrift/\n", encoding="utf-8")
     path = tmp / "promptdrift.yaml"
     path.write_text(json.dumps(config.model_dump(mode="json")), encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
@@ -79,14 +104,23 @@ def main() -> None:
             fn()
             times.append((time.perf_counter() - start) * 1000)
             calls = git_calls["count"]
-        median = sorted(times)[len(times) // 2]
+        median = statistics.median(times)
         print(f"{label}: median {median:.1f} ms, git subprocesses per run {calls}")
 
     print(f"Synthetic suite: {args.cases} cases, mock provider, reps {args.reps}")
     timed(
         "monitor(samples=1)", lambda: monitor_suite(config, path, samples=1, persist_snapshot=False)
     )
-    timed("check(selective)", lambda: orchestrate_check(config, path))
+
+    def selective_check():
+        report, _impact = orchestrate_check(config, path)
+        # Guard against silently timing the full-suite fallback: only the
+        # changed prompt's case may run.
+        if len(report.tests) != 1:
+            raise RuntimeError(f"selective check ran {len(report.tests)} cases, expected 1")
+        return report
+
+    timed("check(selective)", selective_check)
     timed("check(full)", lambda: orchestrate_check(config, path, selective=False))
 
     def repeated_changed_files():

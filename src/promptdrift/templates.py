@@ -33,9 +33,20 @@ def _compiled(source: str) -> tuple[Template, frozenset[str]]:
     return _ENVIRONMENT.from_string(source), undeclared
 
 
+def _normalize_newlines(source: str) -> str:
+    """Match Jinja's default newline handling for the fast path.
+
+    Jinja converts CRLF/CR to LF and drops one trailing newline
+    (keep_trailing_newline=False). Skipping that would change provider
+    inputs and provenance hashes for unchanged plain prompts.
+    """
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized[:-1] if normalized.endswith("\n") else normalized
+
+
 def _render(source: str, variables: dict[str, Any], label: str) -> str:
     if not any(delimiter in source for delimiter in _DELIMITERS):
-        return source
+        return _normalize_newlines(source)
     try:
         template, undeclared = _compiled(source)
         missing = sorted(undeclared - variables.keys())
