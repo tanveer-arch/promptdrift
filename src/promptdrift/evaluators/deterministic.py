@@ -122,9 +122,12 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
         )
     if kind in {"json_valid", "json_schema"}:
         try:
-            payload = json.loads(text)
-        except json.JSONDecodeError as exc:
-            return _result(assertion, False, "valid JSON", text, f"Invalid JSON: {exc.msg}")
+            payload = _strict_json_loads(text)
+        except (ValueError, RecursionError) as exc:
+            msg = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
+            return _result(assertion, False, "valid JSON", text, f"Invalid JSON: {msg}")
+        if _contains_non_finite(payload):
+            return _result(assertion, False, "valid JSON", text, "Invalid JSON: non-finite number")
         if kind == "json_valid":
             return _result(assertion, True, "valid JSON", text, "Output is valid JSON.")
         try:

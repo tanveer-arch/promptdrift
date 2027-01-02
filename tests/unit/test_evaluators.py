@@ -286,6 +286,12 @@ class TestJsonValid:
         result = evaluate_assertion(Assertion(type="json_valid", value=None), response(""))
         assert not result.passed
 
+    def test_fails_on_non_finite_json_constants(self):
+        for raw in ("NaN", '{"x": Infinity}', '{"x": -Infinity}'):
+            result = evaluate_assertion(Assertion(type="json_valid", value=None), response(raw))
+            assert not result.passed
+            assert "Invalid JSON" in result.reason
+
 
 # --- json_schema ---
 
