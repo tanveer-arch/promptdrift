@@ -472,3 +472,47 @@ class TestAcceptFromHistory:
         )
         assert result.exit_code != 0
         assert "mismatched" in result.output and "provenance" in result.output
+
+    def test_accept_run_id_selective_allows_subset_provenance_match(self, test_project):
+        """Pin selective promotion accepting a snapshot whose provenance_hash matches target_ids."""
+        config, config_file = test_project
+        run_id = "subset-prov-run"
+        report = _create_sample_monitor_report(
+            run_id=run_id, config=config, config_path=config_file
+        )
+        active, _ = resolve_suite(config, config_file)
+        # Save a snapshot containing only 'greeting' with provenance_hash computed for that subset.
+        save_snapshot(
+            snapshot_from_report(report, active, ["greeting"], source="monitor"),
+            config_file,
+        )
+
+        # Modify the unselected 'farewell' prompt locally.
+        (config_file.parent / "prompts" / "farewell.txt").write_text(
+            "Updated farewell: {{ name }}", encoding="utf-8"
+        )
+
+        runner = CliRunner()
+        # Full accept fails because 'farewell' is missing from snapshot.
+        res_full = runner.invoke(
+            app, ["accept", "-c", str(config_file), "--run-id", run_id, "--force"]
+        )
+        assert res_full.exit_code != 0
+
+        # Selective accept for 'greeting' succeeds because subset provenance matches.
+        res_sel = runner.invoke(
+            app,
+            [
+                "accept",
+                "-c",
+                str(config_file),
+                "--run-id",
+                run_id,
+                "--scenario",
+                "greeting",
+                "--force",
+            ],
+        )
+        assert res_sel.exit_code == 0, res_sel.output
+        baseline = load_baseline(config_file.parent / "promptdrift.baseline.json")
+        assert list(baseline.tests.keys()) == ["greeting"]

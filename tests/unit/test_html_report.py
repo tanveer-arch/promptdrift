@@ -144,3 +144,56 @@ class TestHtmlReport:
         write_html_report(report, path)
         content = path.read_text(encoding="utf-8")
         assert "Required text missing" in content
+
+    def test_creates_missing_parent_directories(self, tmp_path):
+        path = tmp_path / "nested" / "reports" / "report.html"
+        report = make_report(
+            [
+                TestRun(
+                    test_id="hello", provider="mock", model="m", input="p", output="o", latency_ms=1
+                ),
+            ]
+        )
+        write_html_report(report, path)
+        assert path.is_file()
+
+    def test_impact_report_omits_dangling_separator_and_renders_missing_stat(self, tmp_path):
+        from promptdrift.impact import ImpactRadiusReport, ScenarioImpact
+
+        path = tmp_path / "impact.html"
+        report = make_report(
+            [
+                TestRun(
+                    test_id="hello", provider="mock", model="m", input="p", output="o", latency_ms=1
+                ),
+            ]
+        )
+        impact = ImpactRadiusReport(
+            current_git_sha="abcdef1234567890",
+            current_prompt_hash=None,
+            total_scenarios=2,
+            improved=0,
+            unchanged=1,
+            changed_but_valid=0,
+            regressed=0,
+            new_scenarios=0,
+            missing_scenarios=1,
+            impact_radius_percentage=0.0,
+            latency_pct_change=0.0,
+            cost_pct_change=0.0,
+            scenarios=[
+                ScenarioImpact(
+                    scenario_id="removed_case",
+                    classification="MISSING",
+                    current_status="MISSING",
+                    output_changed=False,
+                    details="Removed from suite",
+                    latency_delta_ms=0.0,
+                )
+            ],
+        )
+        write_html_report(report, path, impact=impact)
+        content = path.read_text(encoding="utf-8")
+        assert "Git SHA: <strong>abcdef12</strong>" in content
+        assert "Git SHA: <strong>abcdef12</strong> &middot;" not in content
+        assert '<div class="stat missing"><strong>1</strong> missing</div>' in content

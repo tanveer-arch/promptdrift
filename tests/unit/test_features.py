@@ -311,3 +311,134 @@ class TestImpactRadiusAndClassification:
         assert res.changed_but_valid == 1
         assert res.regressed == 0
         assert res.impact_radius_percentage == 50.0
+
+    def test_impact_radius_reports_token_percentage_changes(self):
+        import hashlib
+
+        out_hash = hashlib.sha256(b"same").hexdigest()
+        baseline = Baseline(
+            schema_version=2,
+            promptdrift_version="0.1.0",
+            generated_at="2026-09-19T00:00:00Z",
+            provider={"type": "mock", "model": "m"},
+            tests={
+                "s1": BaselineTest(
+                    output_hash=out_hash,
+                    status="PASS",
+                    assertions={},
+                    metrics={
+                        "latency_ms": 10,
+                        "estimated_cost_usd": 0.01,
+                        "input_tokens": 100,
+                        "output_tokens": 50,
+                    },
+                ),
+            },
+        )
+        report = RegressionReport(
+            provider="mock",
+            model="m",
+            tests=[
+                TestRun(
+                    test_id="s1",
+                    provider="mock",
+                    model="m",
+                    input="a",
+                    output="same",
+                    latency_ms=20,
+                    input_tokens=200,
+                    output_tokens=100,
+                    estimated_cost_usd=0.02,
+                    status="PASS",
+                ),
+            ],
+        )
+        res = calculate_impact_radius(report, baseline)
+        assert res.latency_pct_change == 100.0
+        assert res.cost_pct_change == 100.0
+        assert res.input_tokens_pct_change == 100.0
+        assert res.output_tokens_pct_change == 100.0
+
+    def test_impact_radius_token_changes_without_latency_or_cost(self):
+        import hashlib
+
+        out_hash = hashlib.sha256(b"same").hexdigest()
+        baseline = Baseline(
+            schema_version=2,
+            promptdrift_version="0.1.0",
+            generated_at="2026-09-19T00:00:00Z",
+            provider={"type": "mock", "model": "m"},
+            tests={
+                "s1": BaselineTest(
+                    output_hash=out_hash,
+                    status="PASS",
+                    assertions={},
+                    metrics={
+                        "latency_ms": 10,
+                        "estimated_cost_usd": 0.01,
+                        "input_tokens": 100,
+                        "output_tokens": 40,
+                    },
+                ),
+            },
+        )
+        report = RegressionReport(
+            provider="mock",
+            model="m",
+            tests=[
+                TestRun(
+                    test_id="s1",
+                    provider="mock",
+                    model="m",
+                    input="a",
+                    output="same",
+                    latency_ms=10,
+                    input_tokens=150,
+                    output_tokens=20,
+                    estimated_cost_usd=0.01,
+                    status="PASS",
+                ),
+            ],
+        )
+        res = calculate_impact_radius(report, baseline)
+        assert res.latency_pct_change == 0.0
+        assert res.cost_pct_change == 0.0
+        assert res.input_tokens_pct_change == 50.0
+        assert res.output_tokens_pct_change == -50.0
+
+    def test_impact_radius_leaves_token_change_unknown_when_usage_is_missing(self):
+        import hashlib
+
+        out_hash = hashlib.sha256(b"same").hexdigest()
+        baseline = Baseline(
+            schema_version=2,
+            promptdrift_version="0.1.0",
+            generated_at="2026-09-19T00:00:00Z",
+            provider={"type": "mock", "model": "m"},
+            tests={
+                "s1": BaselineTest(
+                    output_hash=out_hash,
+                    status="PASS",
+                    assertions={},
+                    metrics={"latency_ms": 10, "input_tokens": 100, "output_tokens": 40},
+                ),
+            },
+        )
+        report = RegressionReport(
+            provider="ollama",
+            model="m",
+            tests=[
+                TestRun(
+                    test_id="s1",
+                    provider="ollama",
+                    model="m",
+                    input="a",
+                    output="same",
+                    latency_ms=10,
+                    status="PASS",
+                ),
+            ],
+        )
+        res = calculate_impact_radius(report, baseline)
+        assert res.input_tokens_pct_change == 0.0
+        assert res.output_tokens_pct_change == 0.0

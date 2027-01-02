@@ -30,23 +30,29 @@ def write_html_report(
 
     if impact:
         git_info = (
-            f"Git SHA: <strong>{impact.current_git_sha[:8]}</strong>"
+            f"Git SHA: <strong>{html.escape(impact.current_git_sha[:8])}</strong>"
             if impact.current_git_sha
             else ""
         )
         prompt_info = (
-            f"Prompt Hash: <strong>{impact.current_prompt_hash[:8]}</strong>"
+            f"Prompt Hash: <strong>{html.escape(impact.current_prompt_hash[:8])}</strong>"
             if impact.current_prompt_hash
             else ""
         )
-        revision_html = f"{git_info} &middot; {prompt_info}" if (git_info or prompt_info) else ""
+        revision_html = " &middot; ".join(part for part in (git_info, prompt_info) if part)
+        missing_count = getattr(impact, "missing_scenarios", 0)
+        missing_stat_html = (
+            f'\n          <div class="stat missing"><strong>{missing_count}</strong> missing</div>'
+            if missing_count
+            else ""
+        )
 
         summary_html = f"""
         <div class="summary">
           <div class="stat pass"><strong>{impact.improved}</strong> improved</div>
           <div class="stat unchanged"><strong>{impact.unchanged}</strong> unchanged</div>
           <div class="stat warn"><strong>{impact.changed_but_valid}</strong> changed but valid</div>
-          <div class="stat fail"><strong>{impact.regressed}</strong> regressed</div>
+          <div class="stat fail"><strong>{impact.regressed}</strong> regressed</div>{missing_stat_html}
         </div>
         <div class="meta" style="margin-bottom: 1rem;">
           Impact Radius: <strong>{impact.impact_radius_percentage}%</strong> &middot; Latency Change: <strong>{impact.latency_pct_change:+.1f}%</strong> &middot; Cost Change: <strong>{impact.cost_pct_change:+.1f}%</strong><br>
@@ -59,7 +65,7 @@ def write_html_report(
             rows += (
                 f"<tr>"
                 f"<td>{html.escape(s.scenario_id)}</td>"
-                f'<td style="color:{color};font-weight:600">{s.classification}</td>'
+                f'<td style="color:{color};font-weight:600">{html.escape(s.classification)}</td>'
                 f"<td>{html.escape(s.details)}</td>"
                 f"<td>{s.latency_delta_ms:+.0f}ms</td>"
                 f"</tr>\n"
@@ -81,7 +87,7 @@ def write_html_report(
             rows += (
                 f"<tr>"
                 f"<td>{html.escape(test.test_id)}</td>"
-                f'<td style="color:{color};font-weight:600">{test.status}</td>'
+                f'<td style="color:{color};font-weight:600">{html.escape(test.status)}</td>'
                 f"<td>{reason}</td>"
                 f"<td>{test.latency_ms:.0f}ms</td>"
                 f"</tr>\n"
@@ -124,6 +130,7 @@ def write_html_report(
   .unchanged {{ border-left: 4px solid #6b7280; }}
   .warn {{ border-left: 4px solid #eab308; }}
   .fail {{ border-left: 4px solid #ef4444; }}
+  .missing {{ border-left: 4px solid #a855f7; }}
   table {{
     border-collapse: collapse;
     width: 100%;
@@ -153,11 +160,12 @@ def write_html_report(
 </head>
 <body>
 <h1>PromptDrift Report</h1>
-<p class="meta">{report.provider} / {html.escape(report.model)} &middot; {report.duration_ms:.0f}ms total</p>
+<p class="meta">{html.escape(report.provider)} / {html.escape(report.model)} &middot; {report.duration_ms:.0f}ms total</p>
 {summary_html}
 <table>
 {table_headers}
 {rows}</table>
 </body>
 </html>"""
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(document, encoding="utf-8")

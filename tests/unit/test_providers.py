@@ -306,3 +306,104 @@ class TestProviderFactory:
     def test_creates_mock(self):
         provider = create_provider(ProviderConfig(type="mock", model="echo"))
         assert isinstance(provider, MockProvider)
+
+
+class TestProviderSystemPrompt:
+    def test_openai_complete_forwards_system_message(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_post(*args, **kwargs):
+            captured["json"] = kwargs["json"]
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "ok"}}], "usage": {}},
+                request=httpx.Request("POST", "https://example.test"),
+            )
+
+        monkeypatch.setenv("TEST_KEY", "k")
+        monkeypatch.setattr("promptdrift.providers.openai.httpx.post", fake_post)
+        provider = OpenAIProvider(
+            ProviderConfig(
+                type="openai",
+                model="gpt-4o-mini",
+                api_key_env="TEST_KEY",
+                system="You are concise.",
+            )
+        )
+        provider.complete("hello", temperature=0, max_output_tokens=10)
+        assert captured["json"]["messages"] == [
+            {"role": "system", "content": "You are concise."},
+            {"role": "user", "content": "hello"},
+        ]
+
+    def test_openai_acomplete_forwards_system_message(self, monkeypatch):
+        import asyncio
+        import json
+        from unittest.mock import patch
+
+        captured: dict = {}
+
+        async def mock_handler(request: httpx.Request) -> httpx.Response:
+            captured["json"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "ok"}}], "usage": {}},
+            )
+
+        monkeypatch.setenv("TEST_KEY", "k")
+        provider = OpenAIProvider(
+            ProviderConfig(
+                type="openai",
+                model="gpt-4o-mini",
+                api_key_env="TEST_KEY",
+                system="Be strict.",
+            )
+        )
+        transport = httpx.MockTransport(mock_handler)
+
+        async def _run():
+            with patch("httpx.AsyncClient", return_value=httpx.AsyncClient(transport=transport)):
+                await provider.acomplete("hello", temperature=0, max_output_tokens=10)
+
+        asyncio.run(_run())
+        assert captured["json"]["messages"] == [
+            {"role": "system", "content": "Be strict."},
+            {"role": "user", "content": "hello"},
+        ]
+
+    def test_ollama_complete_and_acomplete_forward_system(self, monkeypatch):
+        import asyncio
+        import json
+        from unittest.mock import patch
+
+        sync_captured: dict = {}
+
+        def fake_post(*args, **kwargs):
+            sync_captured["json"] = kwargs["json"]
+            return httpx.Response(
+                200,
+                json={"response": "ok"},
+                request=httpx.Request("POST", "http://localhost:11434/api/generate"),
+            )
+
+        monkeypatch.setattr("promptdrift.providers.ollama.httpx.post", fake_post)
+        provider = OllamaProvider(
+            ProviderConfig(type="ollama", model="llama3.2", system="Answer in JSON.")
+        )
+        provider.complete("hello", temperature=0, max_output_tokens=10)
+        assert sync_captured["json"]["system"] == "Answer in JSON."
+
+        async_captured: dict = {}
+
+        async def mock_handler(request: httpx.Request) -> httpx.Response:
+            async_captured["json"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"response": "ok"})
+
+        transport = httpx.MockTransport(mock_handler)
+
+        async def _run():
+            with patch("httpx.AsyncClient", return_value=httpx.AsyncClient(transport=transport)):
+                await provider.acomplete("hello", temperature=0, max_output_tokens=10)
+
+        asyncio.run(_run())
+        assert async_captured["json"]["system"] == "Answer in JSON."

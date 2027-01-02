@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -121,6 +122,23 @@ class GitContext:
                 )
                 if res_staged.returncode == 0:
                     changed.update(path for path in res_staged.stdout.split("\0") if path)
+
+                # git diff never lists untracked files, so a newly added
+                # prompt file would otherwise look unchanged. --exclude-standard
+                # keeps .gitignore'd files out. Enumerate from the worktree
+                # root (like the --no-relative diffs above) so paths stay
+                # root-relative and files outside a config subdirectory are
+                # not missed. Decode with os.fsdecode so a non-UTF-8 filename
+                # elsewhere in the tree cannot abort the check.
+                res_untracked = subprocess.run(
+                    ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+                    cwd=self.get_repo_root() or self.root,
+                    capture_output=True,
+                )
+                if res_untracked.returncode == 0:
+                    changed.update(
+                        os.fsdecode(path) for path in res_untracked.stdout.split(b"\0") if path
+                    )
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
 

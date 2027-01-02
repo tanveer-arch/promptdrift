@@ -26,11 +26,13 @@ from .errors import (
     ConfigError,
     EvaluationError,
     PromptDriftError,
+    ProviderBudgetExceededError,
     ProviderError,
     TemplateError,
 )
 from .git import GitContext
 from .models import TestRun
+from .providers.resilience import REQUEST_BUDGET_REMEDY
 from .reports import (
     print_impact_report,
     print_report,
@@ -79,7 +81,13 @@ def _exit_error(error: Exception, verbose: bool = False) -> None:
     raise typer.Exit(code=code)
 
 
-def _run(config: Path | str, with_baseline: bool, verbose: bool):
+def _run(
+    config: Path | str,
+    with_baseline: bool,
+    verbose: bool,
+    *,
+    budget=None,
+):
     try:
         loaded, config_path = load_config(config)
         loaded, _ = resolve_suite(loaded, config_path)
@@ -87,7 +95,7 @@ def _run(config: Path | str, with_baseline: bool, verbose: bool):
         previous = (
             load_baseline(baseline_path) if with_baseline and baseline_path.exists() else None
         )
-        report = run_suite(loaded, config_path)
+        report = run_suite(loaded, config_path, budget=budget)
         if previous is not None:
             report = compare_to_baseline(report, previous)
             report.baseline_path = str(baseline_path)
@@ -360,6 +368,20 @@ def check(
         str | None,
         typer.Option("--base", help="Git base ref (e.g. origin/main) for selective check."),
     ] = None,
+    require_baseline: Annotated[
+        bool,
+        typer.Option(
+            "--require-baseline",
+            help="Fail if the baseline file is missing (enforced automatically in CI).",
+        ),
+    ] = False,
+    missing_tests: Annotated[
+        str | None,
+        typer.Option(
+            "--missing-tests",
+            help="Policy when baseline tests are missing from the suite: warn or fail.",
+        ),
+    ] = None,
     json_output: Annotated[
         bool, typer.Option("--json", help="Emit machine-readable JSON.")
     ] = False,
@@ -370,12 +392,31 @@ def check(
     ] = None,
 ) -> None:
     """Git-aware scenario execution and Impact Radius report."""
+    if missing_tests is not None and missing_tests not in ("warn", "fail"):
+        raise typer.BadParameter(
+            "Missing-tests policy must be either 'warn' or 'fail'.",
+            param_hint="--missing-tests",
+        )
     try:
         loaded, config_path = load_config(config)
-        report, impact = orchestrate_check(loaded, config_path, base_ref=base)
+        effective_missing_tests = missing_tests or (
+            getattr(loaded.policy, "missing_tests", "warn") if loaded.policy else "warn"
+        )
+        report, impact = orchestrate_check(
+            loaded,
+            config_path,
+            base_ref=base,
+            require_baseline=True if require_baseline else None,
+            missing_tests_policy=effective_missing_tests,
+        )
         record_report(report, store_raw_output=loaded.baseline.store_raw_output)
         if junit_xml is not None:
-            write_junit_xml(report, junit_xml, impact=impact)
+            write_junit_xml(
+                report,
+                junit_xml,
+                impact=impact,
+                missing_tests_policy=effective_missing_tests,
+            )
 
         if json_output:
             out_data = {
@@ -384,11 +425,17 @@ def check(
             }
             typer.echo(json.dumps(out_data, indent=2, default=str))
         else:
-            print_impact_report(impact, console)
+            print_impact_report(
+                impact,
+                console,
+                missing_tests_policy=effective_missing_tests,
+            )
 
-        # Policy evaluation: fail on regression
+        # Policy evaluation: fail on regression or configured missing tests
         fail_triggers = loaded.policy.fail_on if loaded.policy else ["regression"]
         if "regression" in fail_triggers and impact.regressed > 0:
+            raise typer.Exit(code=1)
+        if effective_missing_tests == "fail" and getattr(impact, "missing_scenarios", 0) > 0:
             raise typer.Exit(code=1)
         if report.counts["FAIL"]:
             raise typer.Exit(code=1)
@@ -408,7 +455,8 @@ def accept(
         bool, typer.Option("--changed", help="Accept all CHANGED_BUT_VALID scenarios.")
     ] = False,
     accept_regressions: Annotated[
-        bool, typer.Option("--accept-regressions", help="Accept REGRESSED scenarios.")
+        bool,
+        typer.Option("--accept-regressions", help="Allow failing scenarios, including new ones."),
     ] = False,
     allow_stale: Annotated[
         bool,
@@ -468,7 +516,9 @@ def accept(
                     "Selective acceptance requires an existing baseline. Create a full reviewed baseline first."
                 )
             # Initial acceptance evaluates the full suite and records revision evidence.
-            report, impact = orchestrate_check(loaded, config_path, selective=False)
+            report, impact = orchestrate_check(
+                loaded, config_path, selective=False, require_baseline=False
+            )
             if report.counts["FAIL"] and not accept_regressions:
                 raise BaselineError(
                     "Refusing a failing baseline. Review failures or use --accept-regressions explicitly."
@@ -484,7 +534,9 @@ def accept(
             )
         else:
             # Evaluate the full suite; acceptance selection is independent of Git selection.
-            report, impact = orchestrate_check(loaded, config_path, selective=False)
+            report, impact = orchestrate_check(
+                loaded, config_path, selective=False, require_baseline=False
+            )
             current_baseline = load_baseline(path)
 
             new_baseline = selective_accept(
@@ -596,16 +648,31 @@ def baseline(
         path = loaded.resolve_path(config_path, loaded.baseline.path)
         if path.exists() and not force:
             raise BaselineError("Baseline already exists. Use --force to replace it after review.")
+        # Resolve the suite the same way _run does so promoted scenarios are
+        # included, then reject an unaffordable full plan before any provider
+        # call or sample history is recorded.
+        resolved, _ = resolve_suite(loaded, config_path)
+        resolved_budget = resolved.provider.resilience.request_budget
+        planned_requests = len(resolved.tests) * samples
+        if resolved_budget is not None and planned_requests > resolved_budget:
+            raise ProviderBudgetExceededError(
+                f"Planned requests ({planned_requests}) exceed request budget "
+                f"({resolved_budget}). {REQUEST_BUDGET_REMEDY}"
+            )
     except PromptDriftError as error:
         _exit_error(error, verbose)
         return
 
+    from .providers import RequestBudget
+
+    request_budget = loaded.provider.resilience.request_budget
+    shared_budget = RequestBudget(request_budget) if request_budget is not None else None
     runs_by_test: dict[str, list[TestRun]] = {}
     primary_report = None
     target_path = None
 
     for _ in range(samples):
-        result = _run(config, with_baseline=False, verbose=verbose)
+        result = _run(config, with_baseline=False, verbose=verbose, budget=shared_budget)
         if not result:
             return
         loaded, config_path, report = result
@@ -618,7 +685,8 @@ def baseline(
     try:
         assert primary_report is not None
         assert target_path is not None
-        if primary_report.counts["FAIL"] and not accept_regressions:
+        has_failures = any(run.status == "FAIL" for runs in runs_by_test.values() for run in runs)
+        if has_failures and not accept_regressions:
             raise BaselineError(
                 "Refusing a failing baseline. Review failures or use --accept-regressions explicitly."
             )
@@ -627,6 +695,7 @@ def baseline(
             primary_report,
             force=force,
             runs_by_test=runs_by_test if samples > 1 else None,
+            tests_by_id={t.id: t for t in loaded.tests} if samples > 1 else None,
         )
         if json_output:
             typer.echo(
@@ -758,17 +827,30 @@ def doctor(
             ]
         )
         for test_case in loaded.tests:
-            from .templates import render_prompt
+            from .templates import render_prompt, render_prompt_text
 
+            prompt_label = (
+                test_case.prompt
+                if test_case.prompt is not None
+                else f"inline: {test_case.prompt_text}"
+            )
             try:
-                render_prompt(
-                    loaded.resolve_path(config_path, test_case.prompt), test_case.variables
-                )
+                if test_case.prompt_text is not None:
+                    render_prompt_text(test_case.prompt_text, test_case.variables)
+                else:
+                    assert test_case.prompt is not None
+                    render_prompt(
+                        loaded.resolve_path(config_path, test_case.prompt), test_case.variables
+                    )
                 renderable = True
             except (TemplateError, OSError):
                 renderable = False
-            checks.append({"name": f"Prompt renders: {test_case.prompt}", "passed": renderable})
-        key_env_defaults = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+            checks.append({"name": f"Prompt renders: {prompt_label}", "passed": renderable})
+        key_env_defaults = {
+            "openai": "OPENAI_API_KEY",
+            "anthropic": "ANTHROPIC_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+        }
         if loaded.provider.type in key_env_defaults:
             env = loaded.provider.api_key_env or key_env_defaults[loaded.provider.type]
             checks.append({"name": f"{env} found", "passed": bool(os.environ.get(env))})
@@ -845,8 +927,13 @@ def monitor(
                 report.warnings.append(str(error))
     except (PromptDriftError, OSError, ValueError) as error:
         code = 3 if isinstance(error, ProviderError) else 2
+        # Budget errors contain only limits and counts, so they are safe and actionable.
         # Config/parser errors can contain private YAML values. Do not publish them in CI JSON.
-        message = "Monitoring could not start. Check configuration, baseline and prompt files locally with 'promptdrift doctor'."
+        message = (
+            str(error)
+            if isinstance(error, ProviderBudgetExceededError)
+            else "Monitoring could not start. Check configuration, baseline and prompt files locally with 'promptdrift doctor'."
+        )
         if json_output:
             typer.echo(
                 json.dumps(
@@ -929,6 +1016,156 @@ def demo(json_output: Annotated[bool, typer.Option("--json")] = False) -> None:
 def version() -> None:
     """Print the PromptDrift version."""
     typer.echo(__version__)
+
+
+bundle_app = typer.Typer(
+    help="Export, inspect, and import portable reviewed-evidence bundles.",
+    no_args_is_help=True,
+)
+app.add_typer(bundle_app, name="bundle")
+
+
+@bundle_app.command("export")
+def bundle_export(
+    run_id: Annotated[str, typer.Option("--run-id", help="Snapshot run ID to export.")],
+    output: Annotated[Path, typer.Option("--output", "-o", help="Destination bundle .zip path.")],
+    config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
+        "promptdrift.yaml"
+    ),
+    scenario: Annotated[
+        list[str],
+        typer.Option("--scenario", "-s", help="Select specific case IDs to include in the bundle."),
+    ] = [],
+    force: Annotated[
+        bool, typer.Option("--force", help="Overwrite destination bundle if it exists.")
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Export selected reviewed snapshot evidence into a portable bundle."""
+    try:
+        from promptdrift.config import load_config
+        from promptdrift.storage.snapshots import export_snapshot_bundle
+
+        _, config_path = load_config(config)
+        bundle_path, manifest = export_snapshot_bundle(
+            config_path,
+            run_id,
+            output,
+            scenario_ids=scenario if scenario else None,
+            force=force,
+        )
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "bundle": str(bundle_path),
+                        "manifest": manifest.model_dump(mode="json"),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            mark = "✓" if _is_unicode_supported(console) else "OK"
+            console.print(f"[green]{mark}[/] Exported evidence bundle: {bundle_path}")
+            console.print(f"  Run ID: {manifest.run_id}")
+            console.print(f"  Selected cases: {', '.join(manifest.selected_case_ids)}")
+            console.print(f"  Snapshot SHA-256: {manifest.snapshot_sha256}")
+            console.print(f"  [dim]{manifest.checksum_disclaimer}[/]")
+    except PromptDriftError as error:
+        _exit_error(error, verbose)
+
+
+@bundle_app.command("validate")
+def bundle_validate(
+    bundle_path: Annotated[Path, typer.Argument(help="Path to portable evidence bundle (.zip).")],
+    config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
+        "promptdrift.yaml"
+    ),
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Verify bundle integrity and preview compatibility offline without changing baselines."""
+    try:
+        from promptdrift.config import load_config
+        from promptdrift.engine.accept import preview_bundle_compatibility
+
+        loaded, config_path = load_config(config)
+        report = preview_bundle_compatibility(loaded, config_path, bundle_path)
+        if json_output:
+            typer.echo(report.model_dump_json(indent=2))
+        else:
+            mark = (
+                ("✓" if _is_unicode_supported(console) else "OK")
+                if report.compatible
+                else ("✗" if _is_unicode_supported(console) else "X")
+            )
+            color = "green" if report.compatible else "yellow"
+            console.print(
+                f"[{color}]{mark}[/] Bundle {report.run_id}: "
+                f"{'compatible' if report.compatible else 'requires review'}"
+            )
+            console.print(f"  Selected cases: {', '.join(report.selected_case_ids)}")
+            console.print(f"  Configuration match: {report.configuration_match}")
+            console.print(f"  Provenance match: {report.provenance_match}")
+            if report.run_id_collision:
+                console.print("  [yellow]Run ID collision: local snapshot already exists.[/]")
+            for warning in report.warnings:
+                console.print(f"  [yellow]Warning:[/] {warning}")
+            console.print(f"  [dim]{report.checksum_disclaimer}[/]")
+        if not report.compatible:
+            raise typer.Exit(code=1)
+    except PromptDriftError as error:
+        _exit_error(error, verbose)
+
+
+@bundle_app.command("import")
+def bundle_import(
+    bundle_path: Annotated[Path, typer.Argument(help="Path to portable evidence bundle (.zip).")],
+    config: Annotated[Path, typer.Option("--config", "-c", help="Config file path.")] = Path(
+        "promptdrift.yaml"
+    ),
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite existing local snapshot with the same run ID."),
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+) -> None:
+    """Validate and import a portable evidence bundle into local snapshots without promoting."""
+    try:
+        from promptdrift.config import load_config
+        from promptdrift.storage.snapshots import import_snapshot_bundle
+
+        _, config_path = load_config(config)
+        saved_path, manifest, _ = import_snapshot_bundle(
+            bundle_path,
+            config_path,
+            force=force,
+        )
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "snapshot": str(saved_path),
+                        "run_id": manifest.run_id,
+                        "selected_case_ids": manifest.selected_case_ids,
+                        "checksum_disclaimer": manifest.checksum_disclaimer,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            mark = "✓" if _is_unicode_supported(console) else "OK"
+            console.print(
+                f"[green]{mark}[/] Imported reviewed snapshot '{manifest.run_id}': {saved_path}"
+            )
+            console.print(f"  [dim]{manifest.checksum_disclaimer}[/]")
+            console.print(
+                f"  Promote explicitly with: [bold]promptdrift accept --run-id {manifest.run_id}[/bold]"
+            )
+    except PromptDriftError as error:
+        _exit_error(error, verbose)
 
 
 def main() -> None:

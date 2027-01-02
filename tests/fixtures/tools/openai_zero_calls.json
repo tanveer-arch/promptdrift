@@ -1,0 +1,17 @@
+{
+  "model": "gpt-test-tools",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "I can answer without calling a tool."
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 9
+  }
+}

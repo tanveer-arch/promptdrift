@@ -141,6 +141,7 @@ PromptDrift evaluates behavior using strict contracts, not subjective LLM judges
 | `contains_all`, `contains_any` | Every / at least one of a list of substrings |
 | `regex`, `not_regex` | Regular expression matching |
 | `json_valid`, `json_schema` | JSON parseability and structural validation |
+| `tool_called`, `tool_arguments_schema`, `no_tool_called` | Tool selection and argument-schema contracts |
 | `min_length`, `max_length` | Character count boundaries |
 | `max_tokens` | Provider-reported token limit |
 | `latency_ms` | Maximum acceptable response time |

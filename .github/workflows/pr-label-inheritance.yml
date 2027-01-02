@@ -12,7 +12,7 @@
 name: PR label inheritance
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited]
 
 permissions:
@@ -47,7 +47,7 @@ jobs:
               });
               for (const label of issue.data.labels) {
                 const name = typeof label === 'string' ? label : label.name;
-                if (name === 'wocs' || /^level [123]$/.test(name)) {
+                if (name === 'wocs' || name === 'swoc' || /^level [123]$/.test(name)) {
                   toAdd.add(name);
                 }
               }

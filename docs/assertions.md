@@ -9,10 +9,15 @@ Every assertion accepts an optional `severity` field: `"fail"` (default, blocks 
 ### `exact_match`
 
 Passes only if the output is **character-for-character identical** to the expected value.
+Expected values are converted to strings before comparison . For example, an unquoted numeric value such as `42` matches the output `"42"`. Matching remains case-sensitive and whitespace-sensitive.
 
 ```yaml
 - type: exact_match
   value: "Yes, you qualify for a refund."
+```
+```yaml
+- type: exact_match
+  value: 42
 ```
 
 **Use case:** Deterministic outputs where exact phrasing is required (e.g., status codes, fixed responses).
@@ -30,7 +35,7 @@ Passes if the expected string appears **anywhere** in the output.
 
 ### `not_contains`
 
-Passes if the forbidden string does **not** appear anywhere in the output.
+Passes if the forbidden value does **not** appear anywhere in the output. `value` must be a single scalar value (converted to a string before comparison); collections such as lists (including `[]`) and mappings are rejected during configuration validation.
 
 ```yaml
 - type: not_contains
@@ -62,7 +67,29 @@ Passes if **at least one** string in the list appears somewhere in the output.
 
 **Use case:** Accepting any of several synonyms without resorting to a regex alternation.
 
-Both take a list of strings as `value` and match case-sensitively, like `contains`. An empty list passes for `contains_all` and fails for `contains_any`.
+Both require a non-empty list of strings as `value` and match case-sensitively, like `contains`. Empty lists are rejected during configuration validation.
+
+### `starts_with`
+
+Passes if the output begins with the expected prefix string (case-sensitive).
+
+```yaml
+- type: starts_with
+  value: "Assistant: "
+```
+
+**Use case:** Enforcing structured conversational prefixes, greetings, or opening delimiters (e.g., `"<json>"`, `"Hello, "`).
+
+### `ends_with`
+
+Passes if the output ends with the expected suffix string (case-sensitive).
+
+```yaml
+- type: ends_with
+  value: "."
+```
+
+**Use case:** Ensuring outputs terminate cleanly with required punctuation, trailing newlines (`"\n"`), or closing markers (`"```"`).
 
 ## Pattern Assertions
 
@@ -124,6 +151,67 @@ Passes if the output is valid JSON **and** conforms to the given [JSON Schema](h
 ```
 
 **Use case:** Validating structured LLM responses — required fields, types, enums, nested objects.
+
+## Tool-Calling Assertions
+
+These assertions run against the provider-normalized tool calls on a response, so
+they work identically for OpenAI, Anthropic, and the mock provider.
+
+### `tool_called`
+
+Passes when the model calls at least one tool with the specified name. Multiple
+tool calls are supported.
+
+```yaml
+- type: tool_called
+  name: lookup_order
+```
+
+### `tool_arguments_schema`
+
+Passes when the named tool is called and **every** call to it has arguments that
+conform to the provided [JSON Schema](https://json-schema.org/). The assertion
+fails if the tool is not called. Arguments may be provider-native objects or JSON
+strings; malformed JSON and non-object payloads fail the assertion.
+
+```yaml
+- type: tool_arguments_schema
+  name: lookup_order
+  schema:
+    type: object
+    required: [order_id]
+    properties:
+      order_id: {type: string}
+```
+
+The failure reason names the tool, the failing schema keyword, and the **schema**
+path — never the argument values or the argument's own keys.
+
+### `no_tool_called`
+
+Passes only when the model emits no tool calls.
+
+```yaml
+- type: no_tool_called
+```
+
+A tool-only response has an empty `output`. Baseline output-hash comparison
+therefore sees the empty string, so a change from one tool to another is only
+caught by explicit tool assertions; pair tool-only prompts with a named
+`tool_called` or `tool_arguments_schema` contract. Reserve `no_tool_called` for
+prompts that must not call any tool.
+
+Evaluation results name the tool and the failing schema keyword/path. SQLite run
+history suppresses raw prompts/outputs and evaluation values by default, and
+response tool arguments are never copied into stored reports. Baselines and
+snapshots persist only assertion identifiers and pass/fail outcomes, and
+monitoring history stores only failed assertion identifiers — never argument
+payload values or argument keys.
+
+These assertions evaluate tool calls returned by the provider. Tool definitions in
+`request_envelope` are used for provenance hashing only and are not currently
+sent to providers, so until outbound tool dispatch is supported, tool-call
+contracts are exercised with mock or fixture-backed responses.
 
 ## Length Assertions
 

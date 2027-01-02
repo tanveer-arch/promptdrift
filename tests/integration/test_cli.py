@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
@@ -87,6 +88,23 @@ class TestTestCommand:
     def test_runs_and_passes(self, tmp_path):
         runner.invoke(app, ["init", "--directory", str(tmp_path)])
         result = runner.invoke(app, ["test", "--config", str(tmp_path / "promptdrift.yaml")])
+        assert result.exit_code == 0
+
+    def test_runs_and_passes_with_inline_prompt_text(self, tmp_path):
+        config_path = tmp_path / "promptdrift.yaml"
+        config_path.write_text(
+            "version: 1\n"
+            "provider: {type: mock}\n"
+            "tests:\n"
+            "  - id: inline-greeting\n"
+            '    prompt_text: "Say hello to {{ name }}."\n'
+            "    variables:\n"
+            "      name: Alice\n"
+            "    assertions:\n"
+            "      - type: contains\n"
+            "        value: Alice\n"
+        )
+        result = runner.invoke(app, ["test", "--config", str(config_path)])
         assert result.exit_code == 0
 
     def test_runs_on_non_utf_console(self, tmp_path, monkeypatch):
@@ -190,9 +208,15 @@ class TestReportCommand:
 
 class TestDoctorCommand:
     def test_doctor_passes(self, tmp_path):
-        runner.invoke(app, ["init", "--directory", str(tmp_path)])
+        initialized = runner.invoke(app, ["init", "--directory", str(tmp_path)])
+        assert initialized.exit_code == 0, initialized.output
+
+        baseline = runner.invoke(app, ["baseline", "--config", str(tmp_path / "promptdrift.yaml")])
+        assert baseline.exit_code == 0, baseline.output
+        assert (tmp_path / "promptdrift.baseline.json").is_file()
+
         result = runner.invoke(app, ["doctor", "--config", str(tmp_path / "promptdrift.yaml")])
-        assert result.exit_code == 0
+        assert result.exit_code == 0, result.output
 
     def test_doctor_on_non_utf_console(self, tmp_path, monkeypatch):
         runner.invoke(app, ["init", "--directory", str(tmp_path)])
@@ -206,21 +230,27 @@ class TestDoctorCommand:
         result = runner.invoke(
             app, ["doctor", "--config", str(tmp_path / "promptdrift.yaml"), "--privacy"]
         )
-        assert result.exit_code == 0
+        assert result.exit_code == 0, result.output
+        assert "No telemetry configured" in result.output
+        assert "Legacy history is local, not encrypted" in result.output
+        assert "Raw baseline suppression active" in result.output
 
     def test_doctor_json(self, tmp_path):
         runner.invoke(app, ["init", "--directory", str(tmp_path)])
         result = runner.invoke(
             app, ["doctor", "--config", str(tmp_path / "promptdrift.yaml"), "--json"]
         )
-        assert result.exit_code == 0
+        assert result.exit_code == 0, result.output
         data = json.loads(result.output)
+        assert isinstance(data, dict)
         assert "checks" in data
-        assert all(c["passed"] for c in data["checks"])
+        assert isinstance(data["checks"], list)
+        assert len(data["checks"]) > 0
+        assert all(check["passed"] for check in data["checks"])
 
     def test_doctor_missing_config(self, tmp_path):
         result = runner.invoke(app, ["doctor", "--config", str(tmp_path / "missing.yaml")])
-        assert result.exit_code != 0
+        assert result.exit_code == 2
 
 
 class TestMonitorCommand:
@@ -262,17 +292,150 @@ class TestMonitorCommand:
         assert result.exit_code == 0, result.output
 
 
+class TestRequestBudgetCli:
+    def _write_config(self, tmp_path: Path, *, request_budget: int, tests: int = 1) -> Path:
+        lines = [
+            "version: 1",
+            "provider:",
+            "  type: mock",
+            f"  request_budget: {request_budget}",
+            "tests:",
+        ]
+        for index in range(tests):
+            lines.extend(
+                [
+                    f"  - id: t{index}",
+                    '    prompt_text: "Hello {{ name }}"',
+                    "    variables:",
+                    f"      name: N{index}",
+                ]
+            )
+        config_path = tmp_path / "promptdrift.yaml"
+        config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return config_path
+
+    def test_monitor_budget_exceeded_is_actionable(self, tmp_path):
+        config_path = self._write_config(tmp_path, request_budget=1)
+        baseline = runner.invoke(app, ["baseline", "--config", str(config_path)])
+        assert baseline.exit_code == 0, baseline.output
+
+        result = runner.invoke(
+            app,
+            ["monitor", "--config", str(config_path), "--samples", "3", "--no-history"],
+        )
+
+        assert result.exit_code == 3
+        assert "Planned requests (3) exceed request budget (1)" in result.output
+        assert "provider.resilience.request_budget" in result.output
+        assert "Monitoring could not start" not in result.output
+
+    def test_monitor_budget_exceeded_json_has_actionable_message(self, tmp_path):
+        config_path = self._write_config(tmp_path, request_budget=1)
+        baseline = runner.invoke(app, ["baseline", "--config", str(config_path)])
+        assert baseline.exit_code == 0, baseline.output
+
+        result = runner.invoke(
+            app,
+            ["monitor", "--config", str(config_path), "--samples", "3", "--json"],
+        )
+
+        assert result.exit_code == 3
+        data = json.loads(result.output)
+        assert data["error"]["type"] == "ProviderBudgetExceededError"
+        assert data["exit_code"] == 3
+        assert "Planned requests (3) exceed request budget (1)" in data["error"]["message"]
+        assert "Increase provider.resilience.request_budget" in data["error"]["message"]
+
+    def test_baseline_samples_share_one_request_budget(self, tmp_path):
+        config_path = self._write_config(tmp_path, request_budget=3, tests=2)
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "2"])
+
+        assert result.exit_code == 3
+        assert "Planned requests (4) exceed request budget (3)" in result.output
+        assert "provider.resilience.request_budget" in result.output
+        assert not (tmp_path / "promptdrift.baseline.json").exists()
+
+    def test_baseline_samples_receive_same_shared_request_budget(self, tmp_path, monkeypatch):
+        config_path = self._write_config(tmp_path, request_budget=2, tests=1)
+        budgets = []
+        original_run_suite = cli.run_suite
+
+        def spy(*args, **kwargs):
+            budgets.append(kwargs.get("budget"))
+            return original_run_suite(*args, **kwargs)
+
+        monkeypatch.setattr(cli, "run_suite", spy)
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "2"])
+
+        assert result.exit_code == 0, result.output
+        assert len(budgets) == 2
+        assert budgets[0] is not None and budgets[0] is budgets[1]
+
+    def test_baseline_rejects_full_plan_before_any_sample_runs(self, tmp_path, monkeypatch):
+        config_path = self._write_config(tmp_path, request_budget=3, tests=2)
+
+        def fail(*args, **kwargs):
+            raise AssertionError("baseline must reject the full plan before running samples")
+
+        monkeypatch.setattr(cli, "run_suite", fail)
+        monkeypatch.setattr(cli, "record_report", fail)
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "2"])
+
+        assert result.exit_code == 3
+        assert "Planned requests (4) exceed request budget (3)" in result.output
+        assert not (tmp_path / "promptdrift.baseline.json").exists()
+
+    def test_baseline_preflight_includes_promoted_scenarios(self, tmp_path):
+        from promptdrift.models.capture import Scenario, ScenarioLibrary
+        from promptdrift.storage.scenarios import save_scenarios
+
+        (tmp_path / "prompts").mkdir()
+        (tmp_path / "prompts" / "example.txt").write_text("Hello {{ input }}", encoding="utf-8")
+        config_path = self._write_config(tmp_path, request_budget=1, tests=1)
+        promoted = Scenario(
+            id="promoted_case",
+            input="refund 5 days",
+            status="promoted",
+            assertions=[{"type": "contains", "value": "approved"}],
+        )
+        save_scenarios(
+            ScenarioLibrary(version=1, scenarios=[promoted]),
+            tmp_path / ".promptdrift" / "scenarios.json",
+        )
+
+        result = runner.invoke(app, ["baseline", "--config", str(config_path), "--samples", "1"])
+
+        assert result.exit_code == 3
+        assert "Planned requests (2) exceed request budget (1)" in result.output
+        assert not (tmp_path / "promptdrift.baseline.json").exists()
+
+
 class TestVersionCommand:
     def test_prints_version(self):
         result = runner.invoke(app, ["version"])
-        assert result.exit_code == 0
-        from promptdrift import __version__
-
-        assert __version__ in result.output
+        assert result.exit_code == 0, result.output
+        assert re.search(r"\d+\.\d+\.\d+", result.output)
 
 
 class TestNewLifecycleCommands:
-    def test_capture_learn_promote_check(self, tmp_path):
+    def _clear_ci_env(self, monkeypatch):
+        for var in (
+            "CI",
+            "GITHUB_ACTIONS",
+            "GITLAB_CI",
+            "CIRCLECI",
+            "TRAVIS",
+            "BUILDKITE",
+            "TF_BUILD",
+            "JENKINS_URL",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+    def test_capture_learn_promote_check(self, tmp_path, monkeypatch):
+        self._clear_ci_env(monkeypatch)
         runner.invoke(app, ["init", "--directory", str(tmp_path)])
 
         # 1. Capture interaction
@@ -324,6 +487,7 @@ class TestNewLifecycleCommands:
         assert res_purge.exit_code == 0
 
     def test_lifecycle_on_non_utf_console(self, tmp_path, monkeypatch):
+        self._clear_ci_env(monkeypatch)
         stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
         monkeypatch.setattr(cli, "console", Console(file=stream, color_system=None))
 

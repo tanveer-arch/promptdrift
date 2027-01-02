@@ -1,20 +1,10 @@
-# Auto-unassign stale assignments
+# Stale assignment check-in & auto-unassign
 #
-# Rule (maintainer's decision, 2026-11-17): if an assignee opens no PR for
-# their issue within 7 days of being assigned, the issue is automatically
-# unassigned so someone else can pick it up.
-#
-# How "has a PR" is decided: a PR counts as linked when it references the
-# issue number anywhere (e.g. "Fixes #53" in the PR body, or any mention of
-# the issue in the PR). The workflow reads the issue timeline's
-# cross-referenced events for this. A PR that never mentions its issue
-# number will NOT count — contributors must link the issue in the PR.
-#
-# What counts as the assignment date: the most recent `assigned` event on
-# the issue timeline (so a re-assignment restarts the 7-day clock).
-#
-# Runs daily at 11:00 IST (05:30 UTC) and can also be run manually from the
-# Actions tab (workflow_dispatch).
+# Runs daily at 11:00 IST (05:30 UTC) and supports workflow_dispatch.
+# - Skips maintainer assignees (tanveer-arch).
+# - Skips issues with an open linked PR.
+# - After 5 days of no activity on an assigned issue: posts a single check-in comment.
+# - 7+ days after that check-in with still no activity/PR: unassigns and invites re-claim with a plan.
 
 name: Auto-unassign stale assignments
 
@@ -33,8 +23,12 @@ jobs:
       - uses: actions/github-script@v9
         with:
           script: |
-            const STALE_DAYS = 7;
+            const CHECKIN_DAYS = 5;
+            const UNASSIGN_AFTER_CHECKIN_DAYS = 7;
+            const MAINTAINER = 'tanveer-arch';
+            const CHECKIN_MARKER = '<!-- stale-assignment-checkin -->';
             const now = new Date();
+            const msPerDay = 1000 * 60 * 60 * 24;
 
             const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
@@ -44,10 +38,11 @@ jobs:
             });
 
             for (const issue of issues) {
-              if (issue.pull_request) continue; // issues only, not PRs
+              if (issue.pull_request) continue;
 
               const assignees = issue.assignees.map(a => a.login);
               if (assignees.length === 0) continue;
+              if (assignees.includes(MAINTAINER)) continue;
 
               const timeline = await github.paginate(
                 github.rest.issues.listEventsForTimeline,
@@ -59,25 +54,73 @@ jobs:
                 }
               );
 
-              // Most recent assignment restarts the clock.
-              const assignedEvents = timeline.filter(e => e.event === 'assigned');
-              if (assignedEvents.length === 0) continue;
-              const lastAssigned = new Date(
-                assignedEvents[assignedEvents.length - 1].created_at
-              );
-              const ageDays = (now - lastAssigned) / (1000 * 60 * 60 * 24);
-              if (ageDays < STALE_DAYS) continue;
-
-              // A PR counts as linked when it references this issue number.
-              const linkedPrs = timeline.filter(
+              // Skip issues with an open linked PR.
+              const openLinkedPrs = timeline.filter(
                 e =>
                   e.event === 'cross-referenced' &&
                   e.source &&
                   e.source.type === 'issue' &&
                   e.source.issue &&
-                  e.source.issue.pull_request
+                  e.source.issue.pull_request &&
+                  e.source.issue.state === 'open'
               );
-              if (linkedPrs.length > 0) continue;
+              if (openLinkedPrs.length > 0) continue;
+
+              const assignedEvents = timeline.filter(e => e.event === 'assigned');
+              if (assignedEvents.length === 0) continue;
+              const lastAssigned = new Date(
+                assignedEvents[assignedEvents.length - 1].created_at
+              );
+
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                per_page: 100,
+              });
+
+              const checkinComments = comments.filter(
+                c =>
+                  new Date(c.created_at) >= lastAssigned &&
+                  ((c.body || '').includes(CHECKIN_MARKER) ||
+                    (c.body || '').includes('just checking in kindly'))
+              );
+
+              const lastActivity = new Date(
+                Math.max(lastAssigned.getTime(), new Date(issue.updated_at).getTime())
+              );
+
+              if (checkinComments.length === 0) {
+                const inactiveDays = (now - lastActivity) / msPerDay;
+                if (inactiveDays < CHECKIN_DAYS) continue;
+
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body:
+                    `${CHECKIN_MARKER}\n` +
+                    `Hi ${assignees.map(a => '@' + a).join(' ')} — just checking in kindly on #${issue.number}! ` +
+                    `Are you still working on it or do you need any help? If there's no update in ${UNASSIGN_AFTER_CHECKIN_DAYS} days, we'll reopen it for other contributors.`,
+                });
+                core.info(`Posted 5-day check-in on #${issue.number}.`);
+                continue;
+              }
+
+              const lastCheckin = new Date(
+                checkinComments[checkinComments.length - 1].created_at
+              );
+              const daysSinceCheckin = (now - lastCheckin) / msPerDay;
+              const contributorActivityAfterCheckin = comments.some(
+                c =>
+                  new Date(c.created_at) > lastCheckin &&
+                  c.user &&
+                  c.user.type !== 'Bot' &&
+                  assignees.includes(c.user.login)
+              );
+              if (contributorActivityAfterCheckin || daysSinceCheckin < UNASSIGN_AFTER_CHECKIN_DAYS) {
+                continue;
+              }
 
               await github.rest.issues.removeAssignees({
                 owner: context.repo.owner,
@@ -91,12 +134,8 @@ jobs:
                 repo: context.repo.repo,
                 issue_number: issue.number,
                 body:
-                  `Hi ${assignees.map(a => '@' + a).join(' ')} — auto-unassigning this issue: ` +
-                  `no PR was opened within ${STALE_DAYS} days of assignment. No hard feelings at all — ` +
-                  `if you're still interested, please comment here and I'll assign it back to you.`,
+                  `Hi ${assignees.map(a => '@' + a).join(' ')} — unassigning #${issue.number} due to inactivity after our check-in. ` +
+                  `No hard feelings at all! If you'd like to pick it up again later, please share a brief updated plan here and we'll be happy to re-assign.`,
               });
-
-              core.info(
-                `Unassigned #${issue.number} (was: ${assignees.join(', ')}, assigned ${Math.floor(ageDays)} days ago, no linked PR)`
-              );
+              core.info(`Unassigned stale #${issue.number} (${assignees.join(', ')}).`);
             }

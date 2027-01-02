@@ -19,6 +19,15 @@ class TestConfigLoading:
         assert config.version == 1
         assert len(config.tests) == 1
 
+    def test_loads_config_with_inline_prompt_text(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            'version: 1\nprovider: {type: mock}\ntests:\n  - id: hello\n    prompt_text: "Hello world"\n'
+        )
+        config, _ = load_config(path)
+        assert config.tests[0].prompt is None
+        assert config.tests[0].prompt_text == "Hello world"
+
     def test_loads_full_config(self, tmp_path):
         path = tmp_path / "promptdrift.yaml"
         path.write_text(
@@ -100,6 +109,49 @@ class TestConfigValidation:
             "version: 1\nprovider: {type: mock}\ntests:\n  - id: 'has spaces'\n    prompt: a.txt\n"
         )
         with pytest.raises(ConfigError):
+            load_config(path)
+
+    def test_rejects_both_prompt_and_prompt_text(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            'version: 1\nprovider: {type: mock}\ntests:\n  - id: hello\n    prompt: p.txt\n    prompt_text: "Hello"\n'
+        )
+        with pytest.raises(ConfigError, match="Exactly one"):
+            load_config(path)
+
+    def test_rejects_neither_prompt_nor_prompt_text(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text("version: 1\nprovider: {type: mock}\ntests:\n  - id: hello\n")
+        with pytest.raises(ConfigError, match="Exactly one"):
+            load_config(path)
+
+    @pytest.mark.parametrize(
+        ("assertion_type", "expected_message"),
+        [
+            ("contains_all", "non-empty list of strings"),
+            ("contains_any", "non-empty list of strings"),
+            ("not_contains", "scalar value, not a collection"),
+        ],
+    )
+    def test_rejects_empty_list_assertions(self, tmp_path, assertion_type, expected_message):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\ntests:\n"
+            "  - id: hello\n    prompt: hello.txt\n"
+            f"    assertions:\n      - {{type: {assertion_type}, value: []}}\n"
+        )
+        with pytest.raises(ConfigError, match=expected_message):
+            load_config(path)
+
+    @pytest.mark.parametrize("raw_value", ["[forbidden]", "{a: b}"])
+    def test_rejects_collection_not_contains_assertion(self, tmp_path, raw_value):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\ntests:\n"
+            "  - id: hello\n    prompt: hello.txt\n"
+            f"    assertions:\n      - {{type: not_contains, value: {raw_value}}}\n"
+        )
+        with pytest.raises(ConfigError, match="not_contains assertions require a scalar value"):
             load_config(path)
 
 
@@ -189,4 +241,75 @@ class TestStorageConfig:
             "tests:\n  - id: a\n    prompt: a.txt\n"
         )
         with pytest.raises(ConfigError, match="extra_field"):
+            load_config(path)
+
+
+class TestPolicyConfig:
+    def test_policy_defaults_missing_tests_to_warn(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            "policy:\n  fail_on: [regression]\n  warn_on: []\n"
+            "tests:\n  - id: a\n    prompt: a.txt\n"
+        )
+        config, _ = load_config(path)
+        assert config.policy is not None
+        assert config.policy.missing_tests == "warn"
+
+    @pytest.mark.parametrize("setting", ["warn", "fail"])
+    def test_policy_accepts_missing_tests_values(self, tmp_path, setting):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            f"policy:\n  missing_tests: {setting}\n"
+            "tests:\n  - id: a\n    prompt: a.txt\n"
+        )
+        config, _ = load_config(path)
+        assert config.policy is not None
+        assert config.policy.missing_tests == setting
+
+    def test_policy_rejects_invalid_missing_tests_value(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            "policy:\n  missing_tests: ignore\n"
+            "tests:\n  - id: a\n    prompt: a.txt\n"
+        )
+        with pytest.raises(ConfigError, match="missing_tests"):
+            load_config(path)
+
+
+class TestAffixAssertionsConfig:
+    def test_loads_starts_with_and_ends_with_from_yaml(self, tmp_path):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            "tests:\n  - id: greeting\n    prompt: p.txt\n    assertions:\n"
+            "      - {type: starts_with, value: 'Hello, '}\n"
+            "      - {type: ends_with, value: 123, severity: warn, name: suffix_code}\n"
+        )
+        config, _ = load_config(path)
+        assertions = config.tests[0].assertions
+        assert [a.type for a in assertions] == ["starts_with", "ends_with"]
+        assert assertions[0].value == "Hello, "
+        assert assertions[1].value == 123
+        assert assertions[1].severity == "warn"
+        assert assertions[1].label == "suffix_code"
+
+    @pytest.mark.parametrize(
+        "yaml_assertion",
+        [
+            "{type: starts_with}",
+            "{type: starts_with, value: null}",
+            "{type: ends_with, value: [a, b]}",
+            "{type: starts_with, value: Yes}",
+        ],
+    )
+    def test_rejects_invalid_affix_assertion_yaml(self, tmp_path, yaml_assertion):
+        path = tmp_path / "promptdrift.yaml"
+        path.write_text(
+            "version: 1\nprovider: {type: mock}\n"
+            f"tests:\n  - id: a\n    prompt: a.txt\n    assertions:\n      - {yaml_assertion}\n"
+        )
+        with pytest.raises(ConfigError):
             load_config(path)

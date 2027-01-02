@@ -19,8 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Sampled reference distributions and statistical drift calibration: `promptdrift baseline --samples N` records empirical contract pass rates, latency percentiles, and token averages in `BaselineDistribution`, and `monitor` evaluates probe pass rates against Wilson score confidence intervals to differentiate stochastic noise from model drift (#70).
 - Anthropic provider (`type: anthropic`): Messages API adapter with optional `system` prompt, 429/529 mapped to rate limits, safe error messages, and offline fixtures.
 - `contains_all` and `contains_any` assertions that take a list of substrings (#61).
+- Structured tool-calling contracts: normalized `ToolCall` data on provider responses,
+  plus `tool_called`, `tool_arguments_schema`, and `no_tool_called` deterministic
+  assertions for OpenAI, Anthropic, and mock providers (#72).
 
 ### Fixed
+- Shared `provider.resilience.request_budget` across test cases, `baseline --samples` calibration runs, monitoring samples and retry attempts; `monitor` now reports the actionable budget error instead of a generic startup failure and request-budget behavior is documented.
 - Isolated tests from the real home directory and working tree.
 - Corrupt baselines and empty suites no longer become silent green checks; baseline creation preflights overwrite protection and refuses failed contracts without explicit approval.
 - Unified YAML/promoted-scenario suite resolution; acceptance always evaluates the full suite. Conservative Git filtering no longer skips cases when configuration/code paths also change.

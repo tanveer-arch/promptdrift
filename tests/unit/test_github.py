@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
+from promptdrift.impact import ImpactRadiusReport, ScenarioImpact
 from promptdrift.models import RegressionReport, TestRun
 from promptdrift.models.result import EvaluationResult
-from promptdrift.reports.github import MARKER, github_markdown
+from promptdrift.reports.github import MARKER, github_impact_markdown, github_markdown
 
 
 class TestGithubMarkdown:
@@ -118,6 +119,58 @@ class TestGithubMarkdown:
     def test_all_pass_shows_all_assertions_passed(self, sample_report):
         md = github_markdown(sample_report())
         assert "All assertions passed" in md
+
+    def test_pipe_and_newline_in_reason_do_not_break_table(self):
+        report = RegressionReport(
+            provider="mock",
+            model="m",
+            tests=[
+                TestRun(
+                    test_id="a|b",
+                    provider="mock",
+                    model="m",
+                    input="",
+                    output="",
+                    latency_ms=0,
+                    status="FAIL",
+                    evaluations=[
+                        EvaluationResult(
+                            passed=False,
+                            assertion="contains",
+                            expected="x",
+                            actual="y",
+                            reason="Missing: a | b\nsecond line\r\nthird line",
+                            severity="fail",
+                        )
+                    ],
+                )
+            ],
+        )
+        md = github_markdown(report)
+        assert "| a\\|b | ❌ | Missing: a \\| b<br>second line<br>third line |" in md
+
+    def test_newline_in_impact_regression_details_is_flattened(self):
+        impact = ImpactRadiusReport(
+            total_scenarios=1,
+            regressed=1,
+            improved=0,
+            unchanged=0,
+            changed_but_valid=0,
+            new_scenarios=0,
+            missing_scenarios=0,
+            impact_radius_percentage=100.0,
+            scenarios=[
+                ScenarioImpact(
+                    scenario_id="a|b",
+                    classification="REGRESSED",
+                    current_status="FAIL",
+                    output_changed=True,
+                    details="Missing: a | b\nsecond line",
+                )
+            ],
+        )
+        md = github_impact_markdown(impact)
+        assert "- `a|b` — Missing: a | b<br>second line" in md
 
 
 ACTION_PATH = Path(__file__).resolve().parents[2] / "action" / "action.yml"

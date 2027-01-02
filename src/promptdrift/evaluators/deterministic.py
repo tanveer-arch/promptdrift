@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -13,6 +14,28 @@ from referencing.exceptions import Unresolvable
 from promptdrift.errors import EvaluationError
 from promptdrift.models.result import EvaluationResult, ModelResponse
 from promptdrift.models.test import Assertion
+
+
+def _reject_json_constant(_token: str) -> Any:
+    raise ValueError("non-standard JSON constant")
+
+
+def _strict_json_loads(value: str) -> Any:
+    return json.loads(value, parse_constant=_reject_json_constant)
+
+
+def _contains_non_finite(value: Any) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
 
 
 def _result(
@@ -32,13 +55,14 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
     text = response.output
     kind, value = assertion.type, assertion.value
     if kind == "exact_match":
+        passed = text == str(value)
         return _result(
             assertion,
-            text == value,
+            passed,
             value,
             text,
             "Output exactly matches expected value."
-            if text == value
+            if passed
             else "Output does not exactly match expected value.",
         )
     if kind == "contains":
@@ -83,6 +107,22 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             if found is None
             else f"Accepted text appears in the output: {found!r}.",
         )
+    if kind in {"starts_with", "ends_with"}:
+        affix = str(value)
+        is_prefix = kind == "starts_with"
+        passed = text.startswith(affix) if is_prefix else text.endswith(affix)
+        verb_pass, verb_fail = (
+            ("starts with", "start with") if is_prefix else ("ends with", "end with")
+        )
+        return _result(
+            assertion,
+            passed,
+            value,
+            text,
+            f"Output {verb_pass} {affix!r}."
+            if passed
+            else f"Output does not {verb_fail} {affix!r}.",
+        )
     if kind in {"regex", "not_regex"}:
         try:
             matched = re.search(str(value), text) is not None
@@ -114,6 +154,94 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             )
         except Unresolvable as exc:
             raise EvaluationError("JSON schema references could not be resolved locally.") from exc
+    if kind == "tool_called":
+        names = [call.name for call in response.tool_calls]
+        passed = assertion.name in names
+        return _result(
+            assertion,
+            passed,
+            assertion.name,
+            names,
+            f"Tool '{assertion.name}' was called."
+            if passed
+            else f"Tool '{assertion.name}' was not called.",
+        )
+    if kind == "tool_arguments_schema":
+        matching = [call for call in response.tool_calls if call.name == assertion.name]
+        if not matching:
+            return _result(
+                assertion,
+                False,
+                assertion.name,
+                [call.name for call in response.tool_calls],
+                f"Tool '{assertion.name}' was not called.",
+            )
+        schema = assertion.schema_
+        if schema is None:
+            raise EvaluationError("tool_arguments_schema requires a schema")
+        for call in matching:
+            arguments: Any = call.arguments
+            if isinstance(arguments, str):
+                try:
+                    arguments = _strict_json_loads(arguments)
+                except (ValueError, RecursionError):
+                    return _result(
+                        assertion,
+                        False,
+                        schema,
+                        {"tool": call.name, "argument_error": "malformed JSON"},
+                        f"Tool '{call.name}' arguments are not valid JSON.",
+                    )
+            if not isinstance(arguments, dict):
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": "type"},
+                    f"Tool '{call.name}' arguments must be a JSON object.",
+                )
+            if _contains_non_finite(arguments):
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": "non-finite number"},
+                    f"Tool '{call.name}' arguments contain a non-finite number.",
+                )
+            try:
+                validate(arguments, schema, registry=Registry())
+            except ValidationError as exc:
+                # Use the schema path, never the instance path: instance keys are
+                # argument values and must not leak into reports or history.
+                location = ".".join(str(item) for item in exc.absolute_schema_path) or "<root>"
+                return _result(
+                    assertion,
+                    False,
+                    schema,
+                    {"tool": call.name, "argument_error": exc.validator},
+                    f"Tool '{call.name}' arguments failed schema validation at "
+                    f"{location}: {exc.validator}.",
+                )
+            except Unresolvable as exc:
+                raise EvaluationError(
+                    "Tool argument schema references could not be resolved locally."
+                ) from exc
+        return _result(
+            assertion,
+            True,
+            schema,
+            {"tool": assertion.name, "call_count": len(matching)},
+            f"Arguments for tool '{assertion.name}' match the required schema.",
+        )
+    if kind == "no_tool_called":
+        names = [call.name for call in response.tool_calls]
+        return _result(
+            assertion,
+            not names,
+            [],
+            names,
+            "No tools were called." if not names else f"Unexpected tool calls: {names}.",
+        )
     if kind in {"min_length", "max_length"}:
         actual, expected = len(text), int(value)
         passed = actual >= expected if kind == "min_length" else actual <= expected

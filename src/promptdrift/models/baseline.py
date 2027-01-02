@@ -15,6 +15,8 @@ class BaselineDistribution(BaseModel):
     samples: int = Field(ge=1)
     pass_rates: dict[str, float] = Field(default_factory=dict)
     assertion_counts: dict[str, dict[str, int]] = Field(default_factory=dict)
+    behavioral_passes: int | None = Field(default=None, ge=0)
+    behavioral_samples: int | None = Field(default=None, ge=0)
     output_hashes: list[str] = Field(default_factory=list)
     latency_p50_ms: float | None = None
     latency_p95_ms: float | None = None
