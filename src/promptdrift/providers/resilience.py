@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import email.utils
+import math
 import threading
 import time
+import weakref
 from collections.abc import Callable
+from datetime import UTC
 from typing import Any
 
 import httpx
@@ -30,11 +33,15 @@ def parse_retry_after(header_val: str | None, current_time: float | None = None)
     val = header_val.strip()
     try:
         seconds = float(val)
+        if not math.isfinite(seconds):
+            return None
         return max(0.0, seconds)
     except ValueError:
         pass
     try:
         dt = email.utils.parsedate_to_datetime(val)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
         now = current_time if current_time is not None else time.time()
         return max(0.0, dt.timestamp() - now)
     except Exception:
@@ -227,6 +234,7 @@ class ResilienceExecutor:
         sleeper: Callable[[float], None] = time.sleep,
         budget: RequestBudget | None = None,
         semaphore: threading.BoundedSemaphore | None = None,
+        async_semaphore: Any | None = None,
     ):
         self.config = config
         self.provider_name = provider_name
@@ -234,8 +242,22 @@ class ResilienceExecutor:
         self.sleeper = sleeper
         self.budget = budget if budget is not None else RequestBudget(config.request_budget)
         self._semaphore = semaphore or threading.BoundedSemaphore(config.concurrency)
+        self._async_semaphore = async_semaphore
+        self._loop_semaphores: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
         self._attempts_lock = threading.Lock()
         self.attempts_made = 0
+
+    def _get_async_semaphore(self) -> Any:
+        import asyncio
+
+        if self._async_semaphore is not None:
+            return self._async_semaphore
+        loop = asyncio.get_running_loop()
+        sem = self._loop_semaphores.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(self.config.concurrency)
+            self._loop_semaphores[loop] = sem
+        return sem
 
     def execute(
         self,
@@ -299,41 +321,44 @@ class ResilienceExecutor:
             start_time = self.clock()
 
         sleep_func = asleeper if asleeper is not None else asyncio.sleep
+        async_sem = self._get_async_semaphore()
 
         max_attempts = 1 + self.config.max_retries
         for attempt in range(max_attempts):
-            elapsed = self.clock() - start_time
-            if self.config.timeout_budget is not None:
-                remaining_budget = self.config.timeout_budget - elapsed
-                if remaining_budget <= 0:
-                    raise ProviderTimeoutError(
-                        f"{self.provider_name} request failed: timeout budget of {self.config.timeout_budget}s exceeded"
-                    )
-                current_timeout = min(self.config.timeout, remaining_budget)
-            else:
-                current_timeout = self.config.timeout
-
-            self.budget.consume(is_retry=attempt > 0)
-            with self._attempts_lock:
-                self.attempts_made += 1
-
-            try:
-                return await afn(current_timeout)
-            except Exception as exc:
-                err, is_retryable, retry_after = classify_error(exc, self.provider_name)
-                is_last_attempt = attempt >= max_attempts - 1
-                if not is_retryable or is_last_attempt:
-                    raise err from exc
-
-                self.budget.ensure_available(is_retry=True)
-                delay = calculate_backoff(attempt, self.config, retry_after)
-                elapsed_now = self.clock() - start_time
+            async with async_sem:
+                elapsed = self.clock() - start_time
                 if self.config.timeout_budget is not None:
-                    if elapsed_now + delay >= self.config.timeout_budget:
+                    remaining_budget = self.config.timeout_budget - elapsed
+                    if remaining_budget <= 0:
                         raise ProviderTimeoutError(
                             f"{self.provider_name} request failed: timeout budget of {self.config.timeout_budget}s exceeded"
-                        ) from exc
+                        )
+                    current_timeout = min(self.config.timeout, remaining_budget)
+                else:
+                    current_timeout = self.config.timeout
 
-                await sleep_func(delay)
+                self.budget.consume(is_retry=attempt > 0)
+                with self._attempts_lock:
+                    self.attempts_made += 1
+
+                try:
+                    return await afn(current_timeout)
+                except Exception as exc:
+                    err, is_retryable, retry_after = classify_error(exc, self.provider_name)
+                    is_last_attempt = attempt >= max_attempts - 1
+                    if not is_retryable or is_last_attempt:
+                        raise err from exc
+                    captured_exc = exc
+
+            self.budget.ensure_available(is_retry=True)
+            delay = calculate_backoff(attempt, self.config, retry_after)
+            elapsed_now = self.clock() - start_time
+            if self.config.timeout_budget is not None:
+                if elapsed_now + delay >= self.config.timeout_budget:
+                    raise ProviderTimeoutError(
+                        f"{self.provider_name} request failed: timeout budget of {self.config.timeout_budget}s exceeded"
+                    ) from captured_exc
+
+            await sleep_func(delay)
 
         raise ProviderError(f"{self.provider_name} request failed: max retries exhausted")
