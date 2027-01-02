@@ -108,13 +108,16 @@ class OpenAIProvider(Provider):
         start = self.executor.clock()
 
         def _attempt(timeout: float) -> ModelResponse:
+            messages = [{"role": "user", "content": prompt}]
+            if self.config.system:
+                messages.insert(0, {"role": "system", "content": self.config.system})
             response = httpx.post(
                 (self.config.base_url or "https://api.openai.com/v1").rstrip("/")
                 + "/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
                 json={
                     "model": self.config.model,
-                    "messages": [{"role": "user", "content": prompt}],
+                    "messages": messages,
                     "temperature": temperature,
                     "max_tokens": max_output_tokens,
                 },
@@ -153,6 +156,9 @@ class OpenAIProvider(Provider):
         start = self.executor.clock()
 
         async def _attempt(timeout: float) -> ModelResponse:
+            messages = [{"role": "user", "content": prompt}]
+            if self.config.system:
+                messages.insert(0, {"role": "system", "content": self.config.system})
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(
                     (self.config.base_url or "https://api.openai.com/v1").rstrip("/")
@@ -160,7 +166,7 @@ class OpenAIProvider(Provider):
                     headers={"Authorization": f"Bearer {api_key}"},
                     json={
                         "model": self.config.model,
-                        "messages": [{"role": "user", "content": prompt}],
+                        "messages": messages,
                         "temperature": temperature,
                         "max_tokens": max_output_tokens,
                     },
