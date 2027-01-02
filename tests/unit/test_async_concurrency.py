@@ -346,3 +346,87 @@ def test_public_api_concurrent_path_inside_running_event_loop(tmp_path: Path):
     assert len(suite_report.tests) == 4
     assert len(mon_report.tests) == 4
     assert all(len(case.samples_detail) == 2 for case in mon_report.tests)
+
+
+def test_aexecute_enforces_concurrency_limit():
+    """aexecute must bound simultaneous in-flight coroutines to config.concurrency."""
+    config = ResilienceConfig(concurrency=2, max_retries=0)
+    executor = ResilienceExecutor(config, provider_name="TestProvider")
+
+    active = 0
+    max_active = 0
+
+    async def tracked_fn(timeout: float):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            await asyncio.sleep(0.02)
+            return ModelResponse(
+                output="ok",
+                model="test",
+                provider="test",
+                latency_ms=1.0,
+            )
+        finally:
+            active -= 1
+
+    async def _run():
+        results = await asyncio.gather(*(executor.aexecute(tracked_fn) for _ in range(6)))
+        assert len(results) == 6
+        assert max_active == 2
+
+    asyncio.run(_run())
+
+
+def test_aexecute_releases_semaphore_during_retry_backoff():
+    """Retry backoff sleep must not hold the concurrency slot and block other callers."""
+    config = ResilienceConfig(concurrency=1, max_retries=1, initial_backoff=0.05)
+    executor = ResilienceExecutor(config, provider_name="TestProvider")
+
+    first_sleeping = asyncio.Event()
+    second_ran_during_sleep = False
+    first_attempts = 0
+
+    async def first_fn(timeout: float):
+        nonlocal first_attempts
+        first_attempts += 1
+        if first_attempts == 1:
+            raise httpx.TransportError("transient")
+        return ModelResponse(output="first", model="test", provider="test", latency_ms=1.0)
+
+    async def second_fn(timeout: float):
+        nonlocal second_ran_during_sleep
+        if first_sleeping.is_set():
+            second_ran_during_sleep = True
+        return ModelResponse(output="second", model="test", provider="test", latency_ms=1.0)
+
+    async def sleeper(_delay: float):
+        first_sleeping.set()
+        await asyncio.sleep(0.03)
+
+    async def _run():
+        t1 = asyncio.create_task(executor.aexecute(first_fn, asleeper=sleeper))
+        await first_sleeping.wait()
+        r2 = await executor.aexecute(second_fn)
+        r1 = await t1
+        assert r1.output == "first"
+        assert r2.output == "second"
+        assert second_ran_during_sleep
+
+    asyncio.run(_run())
+
+
+def test_parse_retry_after_rejects_non_finite_and_handles_naive_http_date():
+    from datetime import UTC, datetime
+
+    from promptdrift.providers.resilience import parse_retry_after
+
+    assert parse_retry_after("nan") is None
+    assert parse_retry_after("inf") is None
+    assert parse_retry_after("-inf") is None
+
+    # Naive HTTP date (no timezone suffix) should be interpreted as UTC, not local time.
+    base_ts = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC).timestamp()
+    delay = parse_retry_after("Mon, 01 Jun 2026 12:01:00", current_time=base_ts)
+    assert delay == pytest.approx(60.0)
