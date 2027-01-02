@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Callable
 
 import httpx
 
-from promptdrift.errors import ProviderAuthError, ProviderResponseError
+from promptdrift.errors import (
+    ProviderAuthError,
+    ProviderResponseError,
+    ProviderTimeoutError,
+    ProviderTransportError,
+)
 from promptdrift.models.result import ModelResponse
 
 from .base import Provider
@@ -141,5 +147,273 @@ class GeminiProvider(Provider):
             )
 
         res = self.executor.execute(_attempt, start_time=start)
+        res.latency_ms = round((self.executor.clock() - start) * 1000, 2)
+        return res
+
+    def complete_stream(
+        self, prompt: str, *, temperature: float, max_output_tokens: int
+    ) -> ModelResponse:
+        env_name = self.config.api_key_env or "GEMINI_API_KEY"
+        api_key = os.environ.get(env_name)
+        if not api_key:
+            raise ProviderAuthError(
+                f"{env_name} is not set. Set it before using the Gemini provider."
+            )
+        start = self.executor.clock()
+
+        def _attempt(timeout: float) -> ModelResponse:
+            attempt_start = self.executor.clock()
+            base = (self.config.base_url or GEMINI_DEFAULT_ENDPOINT).rstrip("/")
+            url = f"{base}/v1beta/models/{self.config.model}:streamGenerateContent?alt=sse"
+
+            generation_config: dict[str, int | float] = {
+                "temperature": temperature,
+                "maxOutputTokens": max_output_tokens,
+            }
+
+            body: dict = {
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "text": prompt,
+                            }
+                        ]
+                    }
+                ],
+                "generationConfig": generation_config,
+            }
+            if self.config.system:
+                body["systemInstruction"] = {"parts": [{"text": self.config.system}]}
+
+            chunks: list[str] = []
+            first_chunk_at: float | None = None
+            resolved_model: str | None = None
+            input_tokens: int | None = None
+            output_tokens: int | None = None
+            has_text_part = False
+            completed = False
+
+            with httpx.stream(
+                "POST",
+                url,
+                headers={
+                    "x-goog-api-key": api_key,
+                    "content-type": "application/json",
+                },
+                json=body,
+                timeout=timeout,
+            ) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    if self.executor.clock() - attempt_start > timeout:
+                        raise ProviderTimeoutError(
+                            "Gemini streaming request exceeded timeout budget"
+                        )
+                    data_str = line[6:].strip()
+                    try:
+                        data = json.loads(data_str)
+                    except json.JSONDecodeError as exc:
+                        raise ProviderResponseError(
+                            "Gemini stream received malformed JSON record"
+                        ) from exc
+                    if first_chunk_at is None:
+                        first_chunk_at = self.executor.clock()
+                    if not resolved_model and "modelVersion" in data:
+                        resolved_model = data["modelVersion"]
+                    usage = data.get("usageMetadata")
+                    if isinstance(usage, dict):
+                        if isinstance(usage.get("promptTokenCount"), int):
+                            input_tokens = usage["promptTokenCount"]
+                        if isinstance(usage.get("candidatesTokenCount"), int):
+                            output_tokens = usage["candidatesTokenCount"]
+                    candidates = data.get("candidates", [])
+                    if candidates and isinstance(candidates[0], dict):
+                        cand = candidates[0]
+                        finish_reason = cand.get("finishReason")
+                        if finish_reason in (
+                            "SAFETY",
+                            "RECITATION",
+                            "BLOCKLIST",
+                            "PROHIBITED_CONTENT",
+                            "SPII",
+                        ):
+                            raise ProviderResponseError(
+                                f"Gemini response blocked by safety filter: {finish_reason}"
+                            )
+                        if finish_reason:
+                            completed = True
+                        content = cand.get("content")
+                        if isinstance(content, dict):
+                            parts = content.get("parts", [])
+                            if isinstance(parts, list):
+                                for part in parts:
+                                    if isinstance(part, dict) and "text" in part:
+                                        text = part["text"]
+                                        if isinstance(text, str):
+                                            has_text_part = True
+                                            chunks.append(text)
+
+            if not completed:
+                raise ProviderTransportError(
+                    "Gemini stream ended prematurely without terminal completion"
+                )
+            if not has_text_part:
+                raise ProviderResponseError("Gemini stream did not contain any text parts")
+
+            ttft_ms = (
+                round((first_chunk_at - start) * 1000, 2) if first_chunk_at is not None else None
+            )
+            output = "".join(chunks)
+            return ModelResponse(
+                output=output,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=round((self.executor.clock() - start) * 1000, 2),
+                ttft_ms=ttft_ms,
+                model=self.config.model,
+                provider="gemini",
+                resolved_model=resolved_model,
+                system_fingerprint=None,
+                estimated_cost_usd=None,
+            )
+
+        res = self.executor.execute(_attempt, start_time=start)
+        res.latency_ms = round((self.executor.clock() - start) * 1000, 2)
+        return res
+
+    async def acomplete_stream(
+        self, prompt: str, *, temperature: float, max_output_tokens: int
+    ) -> ModelResponse:
+        env_name = self.config.api_key_env or "GEMINI_API_KEY"
+        api_key = os.environ.get(env_name)
+        if not api_key:
+            raise ProviderAuthError(
+                f"{env_name} is not set. Set it before using the Gemini provider."
+            )
+        start = self.executor.clock()
+
+        async def _attempt(timeout: float) -> ModelResponse:
+            attempt_start = self.executor.clock()
+            base = (self.config.base_url or GEMINI_DEFAULT_ENDPOINT).rstrip("/")
+            url = f"{base}/v1beta/models/{self.config.model}:streamGenerateContent?alt=sse"
+
+            generation_config: dict[str, int | float] = {
+                "temperature": temperature,
+                "maxOutputTokens": max_output_tokens,
+            }
+
+            body: dict = {
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "text": prompt,
+                            }
+                        ]
+                    }
+                ],
+                "generationConfig": generation_config,
+            }
+            if self.config.system:
+                body["systemInstruction"] = {"parts": [{"text": self.config.system}]}
+
+            chunks: list[str] = []
+            first_chunk_at: float | None = None
+            resolved_model: str | None = None
+            input_tokens: int | None = None
+            output_tokens: int | None = None
+            has_text_part = False
+            completed = False
+
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream(
+                    "POST",
+                    url,
+                    headers={
+                        "x-goog-api-key": api_key,
+                        "content-type": "application/json",
+                    },
+                    json=body,
+                ) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        if self.executor.clock() - attempt_start > timeout:
+                            raise ProviderTimeoutError(
+                                "Gemini streaming request exceeded timeout budget"
+                            )
+                        data_str = line[6:].strip()
+                        try:
+                            data = json.loads(data_str)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderResponseError(
+                                "Gemini stream received malformed JSON record"
+                            ) from exc
+                        if first_chunk_at is None:
+                            first_chunk_at = self.executor.clock()
+                        if not resolved_model and "modelVersion" in data:
+                            resolved_model = data["modelVersion"]
+                        usage = data.get("usageMetadata")
+                        if isinstance(usage, dict):
+                            if isinstance(usage.get("promptTokenCount"), int):
+                                input_tokens = usage["promptTokenCount"]
+                            if isinstance(usage.get("candidatesTokenCount"), int):
+                                output_tokens = usage["candidatesTokenCount"]
+                        candidates = data.get("candidates", [])
+                        if candidates and isinstance(candidates[0], dict):
+                            cand = candidates[0]
+                            finish_reason = cand.get("finishReason")
+                            if finish_reason in (
+                                "SAFETY",
+                                "RECITATION",
+                                "BLOCKLIST",
+                                "PROHIBITED_CONTENT",
+                                "SPII",
+                            ):
+                                raise ProviderResponseError(
+                                    f"Gemini response blocked by safety filter: {finish_reason}"
+                                )
+                            if finish_reason:
+                                completed = True
+                            content = cand.get("content")
+                            if isinstance(content, dict):
+                                parts = content.get("parts", [])
+                                if isinstance(parts, list):
+                                    for part in parts:
+                                        if isinstance(part, dict) and "text" in part:
+                                            text = part["text"]
+                                            if isinstance(text, str):
+                                                has_text_part = True
+                                                chunks.append(text)
+
+            if not completed:
+                raise ProviderTransportError(
+                    "Gemini stream ended prematurely without terminal completion"
+                )
+            if not has_text_part:
+                raise ProviderResponseError("Gemini stream did not contain any text parts")
+
+            ttft_ms = (
+                round((first_chunk_at - start) * 1000, 2) if first_chunk_at is not None else None
+            )
+            output = "".join(chunks)
+            return ModelResponse(
+                output=output,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=round((self.executor.clock() - start) * 1000, 2),
+                ttft_ms=ttft_ms,
+                model=self.config.model,
+                provider="gemini",
+                resolved_model=resolved_model,
+                system_fingerprint=None,
+                estimated_cost_usd=None,
+            )
+
+        res = await self.executor.aexecute(_attempt, start_time=start)
         res.latency_ms = round((self.executor.clock() - start) * 1000, 2)
         return res

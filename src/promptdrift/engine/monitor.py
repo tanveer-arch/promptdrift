@@ -329,8 +329,23 @@ def _diagnose(
     return "stable", "All probes passed and output hashes match the baseline.", evidence
 
 
-def _probe_sample(provider, prompt: str, active: Config) -> ModelResponse | None:
+def _probe_sample(
+    provider, prompt: str, active: Config, test: TestCase | None = None
+) -> ModelResponse | None:
     try:
+        should_stream = bool(
+            (test and test.stream)
+            or (test and test.stream is None and active.provider.stream)
+            or (test and any(a.type == "max_ttft_ms" for a in test.assertions))
+            or (test and ("max_ttft_ms" in test.thresholds or "ttft_ms" in test.thresholds))
+            or (test is None and active.provider.stream)
+        )
+        if should_stream:
+            return provider.complete_stream(
+                prompt,
+                temperature=active.defaults.temperature,
+                max_output_tokens=active.defaults.max_output_tokens,
+            )
         return provider.complete(
             prompt,
             temperature=active.defaults.temperature,
@@ -342,8 +357,23 @@ def _probe_sample(provider, prompt: str, active: Config) -> ModelResponse | None
         return None
 
 
-async def _aprobe_sample(provider, prompt: str, active: Config) -> ModelResponse | None:
+async def _aprobe_sample(
+    provider, prompt: str, active: Config, test: TestCase | None = None
+) -> ModelResponse | None:
     try:
+        should_stream = bool(
+            (test and test.stream)
+            or (test and test.stream is None and active.provider.stream)
+            or (test and any(a.type == "max_ttft_ms" for a in test.assertions))
+            or (test and ("max_ttft_ms" in test.thresholds or "ttft_ms" in test.thresholds))
+            or (test is None and active.provider.stream)
+        )
+        if should_stream:
+            return await provider.acomplete_stream(
+                prompt,
+                temperature=active.defaults.temperature,
+                max_output_tokens=active.defaults.max_output_tokens,
+            )
         return await provider.acomplete(
             prompt,
             temperature=active.defaults.temperature,
@@ -366,11 +396,13 @@ async def _acollect_monitor_responses(
     concurrency = active.provider.resilience.concurrency
     sem = asyncio.Semaphore(concurrency)
 
-    async def _bounded_probe(prompt: str) -> ModelResponse | None:
+    async def _bounded_probe(test: TestCase, prompt: str) -> ModelResponse | None:
         async with sem:
-            return await _aprobe_sample(provider, prompt, active)
+            return await _aprobe_sample(provider, prompt, active, test=test)
 
-    flat_tasks = [_bounded_probe(prompt) for _, prompt, _ in prepared for _ in range(samples)]
+    flat_tasks = [
+        _bounded_probe(test, prompt) for test, prompt, _ in prepared for _ in range(samples)
+    ]
     flat_results = await asyncio.gather(*flat_tasks)
     return [list(flat_results[i * samples : (i + 1) * samples]) for i in range(len(prepared))]
 
@@ -385,8 +417,8 @@ def _collect_monitor_responses(
     concurrency = active.provider.resilience.concurrency
     if concurrency <= 1 or planned_requests <= 1:
         return [
-            [_probe_sample(provider, prompt, active) for _ in range(samples)]
-            for _, prompt, _ in prepared
+            [_probe_sample(provider, prompt, active, test=test) for _ in range(samples)]
+            for test, prompt, _ in prepared
         ]
 
     from promptdrift.providers.resilience import run_async_sync
@@ -512,6 +544,7 @@ def monitor_suite(
             }
             observed_metrics = {
                 "latency_ms": response.latency_ms,
+                "ttft_ms": response.ttft_ms,
                 "input_tokens": response.input_tokens,
                 "output_tokens": response.output_tokens,
                 "estimated_cost_usd": response.estimated_cost_usd,

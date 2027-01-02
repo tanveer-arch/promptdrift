@@ -23,7 +23,9 @@ from promptdrift.models import (
 )
 from promptdrift.models.result import EvaluationResult
 
-OPERATIONAL_ASSERTIONS = frozenset({"latency_ms", "cost_usd", "max_tokens"})
+OPERATIONAL_ASSERTIONS = frozenset(
+    {"latency_ms", "max_ttft_ms", "ttft_ms", "cost_usd", "max_tokens"}
+)
 MIN_CALIBRATED_BASELINE_SAMPLES = 5
 MIN_CALIBRATED_MONITOR_SAMPLES = 2
 
@@ -359,6 +361,7 @@ def baseline_from_report(
             assertions={evaluation.assertion: evaluation.passed for evaluation in run.evaluations},
             metrics={
                 "latency_ms": run.latency_ms,
+                "ttft_ms": run.ttft_ms,
                 "input_tokens": run.input_tokens,
                 "output_tokens": run.output_tokens,
                 "estimated_cost_usd": run.estimated_cost_usd,

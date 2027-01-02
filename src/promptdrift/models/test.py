@@ -25,6 +25,7 @@ ASSERTION_TYPES = {
     "max_length",
     "max_tokens",
     "latency_ms",
+    "max_ttft_ms",
     "cost_usd",
     "tool_called",
     "tool_arguments_schema",
@@ -48,6 +49,7 @@ class Assertion(BaseModel):
         "max_length",
         "max_tokens",
         "latency_ms",
+        "max_ttft_ms",
         "cost_usd",
         "tool_called",
         "tool_arguments_schema",
@@ -117,7 +119,14 @@ class Assertion(BaseModel):
                 re.compile(str(self.value))
             except re.error as exc:
                 raise ValueError("Invalid regex") from exc
-        if self.type in {"min_length", "max_length", "max_tokens", "latency_ms", "cost_usd"}:
+        if self.type in {
+            "min_length",
+            "max_length",
+            "max_tokens",
+            "latency_ms",
+            "max_ttft_ms",
+            "cost_usd",
+        }:
             if isinstance(self.value, bool) or not isinstance(self.value, (int, float)):
                 raise ValueError("Numeric assertions require a non-negative number")
             if not math.isfinite(self.value) or self.value < 0:
@@ -284,9 +293,10 @@ class TestCase(BaseModel):
     assertions: list[Assertion] = Field(default_factory=list)
     evaluators: list[Evaluator] = Field(default_factory=list)
     output: OutputConfig = Field(default_factory=OutputConfig)
-    thresholds: dict[Literal["latency_ms", "cost_usd"], Threshold | float] = Field(
-        default_factory=dict
-    )
+    stream: bool | None = None
+    thresholds: dict[
+        Literal["latency_ms", "max_ttft_ms", "ttft_ms", "cost_usd"], Threshold | float
+    ] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_prompt_source(self) -> TestCase:

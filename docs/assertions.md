@@ -236,6 +236,16 @@ Passes if the provider response time is at or below the limit in milliseconds.
   tolerance_percent: 15
 ```
 
+### `max_ttft_ms`
+
+Passes if the time to first token (TTFT) for a streaming response is at or below the limit in milliseconds.
+
+```yaml
+- type: max_ttft_ms
+  value: 500
+  tolerance_percent: 10
+```
+
 ### `cost_usd`
 
 Passes if an available estimated cost is at or below the limit. OpenAI-compatible responses do not currently supply a priced cost estimate, so `cost_usd` cannot pass for them: unknown is not zero. Mock/Ollama report zero external API cost, not total infrastructure cost.

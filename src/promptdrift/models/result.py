@@ -28,6 +28,7 @@ class ModelResponse(BaseModel):
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
     latency_ms: float = Field(ge=0)
+    ttft_ms: float | None = Field(default=None, ge=0)
     model: str
     provider: str
     resolved_model: str | None = None
@@ -55,6 +56,7 @@ class TestRun(BaseModel):
     input: str
     output: str
     latency_ms: float
+    ttft_ms: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
     estimated_cost_usd: float | None = None

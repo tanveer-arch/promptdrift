@@ -23,7 +23,12 @@ def _threshold_results(test, response):
     for metric, threshold in test.thresholds.items():
         warning = threshold.warn if hasattr(threshold, "warn") else None
         failure = threshold.fail if hasattr(threshold, "fail") else float(threshold)
-        actual = response.latency_ms if metric == "latency_ms" else response.estimated_cost_usd
+        if metric == "latency_ms":
+            actual = response.latency_ms
+        elif metric in ("max_ttft_ms", "ttft_ms"):
+            actual = response.ttft_ms
+        else:
+            actual = response.estimated_cost_usd
         if actual is None:
             results.append(
                 EvaluationResult(
@@ -85,11 +90,25 @@ async def _async_run_suite(
 
     async def _run_single(test: TestCase, prompt: str) -> TestRun:
         async with sem:
-            response = await provider.acomplete(
-                prompt,
-                temperature=config.defaults.temperature,
-                max_output_tokens=config.defaults.max_output_tokens,
+            should_stream = bool(
+                test.stream
+                or (test.stream is None and config.provider.stream)
+                or any(a.type == "max_ttft_ms" for a in test.assertions)
+                or "max_ttft_ms" in test.thresholds
+                or "ttft_ms" in test.thresholds
             )
+            if should_stream:
+                response = await provider.acomplete_stream(
+                    prompt,
+                    temperature=config.defaults.temperature,
+                    max_output_tokens=config.defaults.max_output_tokens,
+                )
+            else:
+                response = await provider.acomplete(
+                    prompt,
+                    temperature=config.defaults.temperature,
+                    max_output_tokens=config.defaults.max_output_tokens,
+                )
             evaluations = evaluate_response(test, response)
             status = evaluation_status(evaluations)
             return TestRun(
@@ -99,6 +118,7 @@ async def _async_run_suite(
                 input=prompt,
                 output=response.output,
                 latency_ms=response.latency_ms,
+                ttft_ms=response.ttft_ms,
                 input_tokens=response.input_tokens,
                 output_tokens=response.output_tokens,
                 estimated_cost_usd=response.estimated_cost_usd,
@@ -112,11 +132,25 @@ async def _async_run_suite(
 
 
 def _execute_test(config: Config, provider, test: TestCase, prompt: str) -> TestRun:
-    response = provider.complete(
-        prompt,
-        temperature=config.defaults.temperature,
-        max_output_tokens=config.defaults.max_output_tokens,
+    should_stream = bool(
+        test.stream
+        or (test.stream is None and config.provider.stream)
+        or any(a.type == "max_ttft_ms" for a in test.assertions)
+        or "max_ttft_ms" in test.thresholds
+        or "ttft_ms" in test.thresholds
     )
+    if should_stream:
+        response = provider.complete_stream(
+            prompt,
+            temperature=config.defaults.temperature,
+            max_output_tokens=config.defaults.max_output_tokens,
+        )
+    else:
+        response = provider.complete(
+            prompt,
+            temperature=config.defaults.temperature,
+            max_output_tokens=config.defaults.max_output_tokens,
+        )
     evaluations = evaluate_response(test, response)
     status = evaluation_status(evaluations)
     return TestRun(
@@ -126,6 +160,7 @@ def _execute_test(config: Config, provider, test: TestCase, prompt: str) -> Test
         input=prompt,
         output=response.output,
         latency_ms=response.latency_ms,
+        ttft_ms=response.ttft_ms,
         input_tokens=response.input_tokens,
         output_tokens=response.output_tokens,
         estimated_cost_usd=response.estimated_cost_usd,

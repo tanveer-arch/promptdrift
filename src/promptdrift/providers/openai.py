@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Callable
@@ -9,7 +10,13 @@ from typing import Any
 
 import httpx
 
-from promptdrift.errors import ProviderAuthError, ProviderResponseError
+from promptdrift.errors import (
+    ProviderAuthError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+    ProviderTimeoutError,
+    ProviderTransportError,
+)
 from promptdrift.models.result import ModelResponse, ToolCall
 
 from .base import Provider, normalize_tool_arguments
@@ -181,6 +188,237 @@ class OpenAIProvider(Provider):
                     estimated_cost_usd=None,
                     tool_calls=tool_calls,
                 )
+
+        res = await self.executor.aexecute(_attempt, start_time=start)
+        res.latency_ms = round((self.executor.clock() - start) * 1000, 2)
+        return res
+
+    def complete_stream(
+        self, prompt: str, *, temperature: float, max_output_tokens: int
+    ) -> ModelResponse:
+        env_name = self.config.api_key_env or "OPENAI_API_KEY"
+        api_key = os.environ.get(env_name)
+        if not api_key:
+            raise ProviderAuthError(
+                f"{env_name} is not set. Set it before using the OpenAI provider."
+            )
+        start = self.executor.clock()
+
+        def _attempt(timeout: float) -> ModelResponse:
+            attempt_start = self.executor.clock()
+            chunks: list[str] = []
+            first_chunk_at: float | None = None
+            resolved_model: str | None = None
+            system_fingerprint: str | None = None
+            input_tokens: int | None = None
+            output_tokens: int | None = None
+            completed = False
+
+            with httpx.stream(
+                "POST",
+                (self.config.base_url or "https://api.openai.com/v1").rstrip("/")
+                + "/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": self.config.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": temperature,
+                    "max_tokens": max_output_tokens,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                },
+                timeout=timeout,
+            ) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line:
+                        continue
+                    if self.executor.clock() - attempt_start > timeout:
+                        raise ProviderTimeoutError(
+                            "OpenAI streaming request exceeded timeout budget"
+                        )
+                    if line.startswith("data: "):
+                        data_str = line[6:].strip()
+                        if data_str == "[DONE]":
+                            completed = True
+                            break
+                        try:
+                            data = json.loads(data_str)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderResponseError(
+                                "OpenAI stream received malformed JSON record"
+                            ) from exc
+                        if first_chunk_at is None:
+                            first_chunk_at = self.executor.clock()
+                        if "error" in data:
+                            err = data.get("error", {})
+                            err_type = str(err.get("type", "")) if isinstance(err, dict) else ""
+                            if "rate" in err_type.lower() or "overload" in err_type.lower():
+                                raise ProviderRateLimitError(
+                                    "OpenAI streaming request failed: rate limit or overload"
+                                )
+                            raise ProviderResponseError(
+                                "OpenAI streaming request failed: provider error"
+                            )
+                        if not resolved_model and "model" in data:
+                            resolved_model = data["model"]
+                        if not system_fingerprint and "system_fingerprint" in data:
+                            system_fingerprint = data["system_fingerprint"]
+                        usage = data.get("usage")
+                        if isinstance(usage, dict):
+                            if input_tokens is None and usage.get("prompt_tokens") is not None:
+                                input_tokens = usage.get("prompt_tokens")
+                            if output_tokens is None and usage.get("completion_tokens") is not None:
+                                output_tokens = usage.get("completion_tokens")
+                        choices = data.get("choices", [])
+                        if choices:
+                            if choices[0].get("finish_reason") in ("stop", "length", "tool_calls"):
+                                completed = True
+                            delta = choices[0].get("delta", {})
+                            content = delta.get("content")
+                            if content:
+                                chunks.append(content)
+
+            if not completed:
+                raise ProviderTransportError(
+                    "OpenAI stream ended prematurely without terminal completion marker"
+                )
+
+            ttft_ms = (
+                round((first_chunk_at - start) * 1000, 2) if first_chunk_at is not None else None
+            )
+            output = "".join(chunks)
+            return ModelResponse(
+                output=output,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=round((self.executor.clock() - start) * 1000, 2),
+                ttft_ms=ttft_ms,
+                model=self.config.model,
+                provider="openai",
+                resolved_model=resolved_model,
+                system_fingerprint=system_fingerprint,
+                estimated_cost_usd=None,
+            )
+
+        res = self.executor.execute(_attempt, start_time=start)
+        res.latency_ms = round((self.executor.clock() - start) * 1000, 2)
+        return res
+
+    async def acomplete_stream(
+        self, prompt: str, *, temperature: float, max_output_tokens: int
+    ) -> ModelResponse:
+        env_name = self.config.api_key_env or "OPENAI_API_KEY"
+        api_key = os.environ.get(env_name)
+        if not api_key:
+            raise ProviderAuthError(
+                f"{env_name} is not set. Set it before using the OpenAI provider."
+            )
+        start = self.executor.clock()
+
+        async def _attempt(timeout: float) -> ModelResponse:
+            attempt_start = self.executor.clock()
+            chunks: list[str] = []
+            first_chunk_at: float | None = None
+            resolved_model: str | None = None
+            system_fingerprint: str | None = None
+            input_tokens: int | None = None
+            output_tokens: int | None = None
+            completed = False
+
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream(
+                    "POST",
+                    (self.config.base_url or "https://api.openai.com/v1").rstrip("/")
+                    + "/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": self.config.model,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": temperature,
+                        "max_tokens": max_output_tokens,
+                        "stream": True,
+                        "stream_options": {"include_usage": True},
+                    },
+                ) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        if not line:
+                            continue
+                        if self.executor.clock() - attempt_start > timeout:
+                            raise ProviderTimeoutError(
+                                "OpenAI streaming request exceeded timeout budget"
+                            )
+                        if line.startswith("data: "):
+                            data_str = line[6:].strip()
+                            if data_str == "[DONE]":
+                                completed = True
+                                break
+                            try:
+                                data = json.loads(data_str)
+                            except json.JSONDecodeError as exc:
+                                raise ProviderResponseError(
+                                    "OpenAI stream received malformed JSON record"
+                                ) from exc
+                            if first_chunk_at is None:
+                                first_chunk_at = self.executor.clock()
+                            if "error" in data:
+                                err = data.get("error", {})
+                                err_type = str(err.get("type", "")) if isinstance(err, dict) else ""
+                                if "rate" in err_type.lower() or "overload" in err_type.lower():
+                                    raise ProviderRateLimitError(
+                                        "OpenAI streaming request failed: rate limit or overload"
+                                    )
+                                raise ProviderResponseError(
+                                    "OpenAI streaming request failed: provider error"
+                                )
+                            if not resolved_model and "model" in data:
+                                resolved_model = data["model"]
+                            if not system_fingerprint and "system_fingerprint" in data:
+                                system_fingerprint = data["system_fingerprint"]
+                            usage = data.get("usage")
+                            if isinstance(usage, dict):
+                                if input_tokens is None and usage.get("prompt_tokens") is not None:
+                                    input_tokens = usage.get("prompt_tokens")
+                                if (
+                                    output_tokens is None
+                                    and usage.get("completion_tokens") is not None
+                                ):
+                                    output_tokens = usage.get("completion_tokens")
+                            choices = data.get("choices", [])
+                            if choices:
+                                if choices[0].get("finish_reason") in (
+                                    "stop",
+                                    "length",
+                                    "tool_calls",
+                                ):
+                                    completed = True
+                                delta = choices[0].get("delta", {})
+                                content = delta.get("content")
+                                if content:
+                                    chunks.append(content)
+
+            if not completed:
+                raise ProviderTransportError(
+                    "OpenAI stream ended prematurely without terminal completion marker"
+                )
+
+            ttft_ms = (
+                round((first_chunk_at - start) * 1000, 2) if first_chunk_at is not None else None
+            )
+            output = "".join(chunks)
+            return ModelResponse(
+                output=output,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=round((self.executor.clock() - start) * 1000, 2),
+                ttft_ms=ttft_ms,
+                model=self.config.model,
+                provider="openai",
+                resolved_model=resolved_model,
+                system_fingerprint=system_fingerprint,
+                estimated_cost_usd=None,
+            )
 
         res = await self.executor.aexecute(_attempt, start_time=start)
         res.latency_ms = round((self.executor.clock() - start) * 1000, 2)

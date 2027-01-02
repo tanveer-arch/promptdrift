@@ -168,7 +168,8 @@ default to 5000 milliseconds.
 | `variables` | dict | No | `{}` | Key-value pairs passed to the template |
 | `request_envelope` | object | No | — | Declared `system`, `tools` and `retrieval_context` for provenance hashing only; see [baselines](baselines.md#request-envelopes) |
 | `assertions` | list | No | `[]` | Deterministic behavioral contracts |
-| `thresholds` | dict | No | `{}` | `latency_ms` and `cost_usd` limits; unknown cost cannot satisfy a limit |
+| `stream` | boolean | No | inherited | Enable streaming execution and Time-to-First-Token (TTFT) metrics; defaults to `provider.stream` (or automatically enabled if `max_ttft_ms` contract is declared) |
+| `thresholds` | dict | No | `{}` | `latency_ms`, `max_ttft_ms`, and `cost_usd` limits; unknown cost cannot satisfy a limit |
 | `output` | object | No | `{format: text}` | `format: json` adds a JSON-validity contract |
 | `evaluators` | list | No | `[]` | Nonempty lists are rejected; semantic/judge evaluators are not implemented |
 

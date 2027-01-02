@@ -89,6 +89,7 @@ def _snapshot_cases(report: MonitorReport | RegressionReport) -> list[dict[str, 
             "assertions": {result.assertion: result.passed for result in case.evaluations},
             "metrics": {
                 "latency_ms": case.latency_ms,
+                "ttft_ms": getattr(case, "ttft_ms", None),
                 "input_tokens": case.input_tokens,
                 "output_tokens": case.output_tokens,
                 "estimated_cost_usd": case.estimated_cost_usd,

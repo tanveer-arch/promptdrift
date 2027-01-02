@@ -37,6 +37,7 @@ class ProviderConfig(BaseModel):
     timeout_budget: float | None = None
     request_budget: int | None = None
     concurrency: int | None = None
+    stream: bool = False
     resilience: ResilienceConfig = Field(default_factory=ResilienceConfig)
 
     @model_validator(mode="after")

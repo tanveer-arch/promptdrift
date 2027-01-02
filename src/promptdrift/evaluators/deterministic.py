@@ -265,6 +265,26 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             reason = "Latency limit met." if passed else "Latency limit exceeded."
 
         return _result(assertion, passed, expected, actual, reason)
+    if kind == "max_ttft_ms":
+        if response.ttft_ms is None:
+            return _result(
+                assertion, False, float(value), None, "Time to first token (TTFT) is unavailable."
+            )
+        actual_val = response.ttft_ms
+        expected_val = float(value)
+        tolerance = assertion.tolerance_percent
+        upper_bound = (
+            expected_val * (1 + tolerance / 100) if tolerance is not None else expected_val
+        )
+        passed = actual_val <= (upper_bound + 1e-9)
+        within_tolerance = passed and actual_val > expected_val and tolerance is not None
+
+        if within_tolerance:
+            reason = f"TTFT {actual_val:g}ms passed (within {tolerance:g}% tolerance of {expected_val:g}ms)."
+        else:
+            reason = "TTFT limit met." if passed else "TTFT limit exceeded."
+
+        return _result(assertion, passed, expected_val, actual_val, reason)
     if kind == "cost_usd":
         if response.estimated_cost_usd is None:
             return _result(assertion, False, float(value), None, "Estimated cost is unavailable.")

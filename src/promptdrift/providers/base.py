@@ -45,3 +45,17 @@ class Provider(ABC):
     ) -> ModelResponse:
         """Return a normalized model response asynchronously or raise ProviderError."""
         return self.complete(prompt, temperature=temperature, max_output_tokens=max_output_tokens)
+
+    def complete_stream(
+        self, prompt: str, *, temperature: float, max_output_tokens: int
+    ) -> ModelResponse:
+        """Return a normalized model response with streaming and TTFT measurement, or raise ProviderError."""
+        return self.complete(prompt, temperature=temperature, max_output_tokens=max_output_tokens)
+
+    async def acomplete_stream(
+        self, prompt: str, *, temperature: float, max_output_tokens: int
+    ) -> ModelResponse:
+        """Return a normalized model response with streaming and TTFT measurement asynchronously, or raise ProviderError."""
+        return await self.acomplete(
+            prompt, temperature=temperature, max_output_tokens=max_output_tokens
+        )
