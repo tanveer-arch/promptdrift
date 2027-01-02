@@ -13,7 +13,11 @@ from collections.abc import Callable
 # Built-in redaction patterns
 EMAIL_PATTERN = r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+"
 PHONE_PATTERN = r"\+?1?[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}"
-API_TOKEN_PATTERN = r"(?:Bearer\s+|sk-|api[_-]?key[=:]\s*)[A-Za-z0-9_\-./]{8,}"
+# `sk-` must not start mid-word (e.g. "task-management"), so require that no
+# letter or digit immediately precedes it.
+API_TOKEN_PATTERN = (
+    r"(?:Bearer\s+|(?<![A-Za-z0-9])sk-|api[_-]?key[=:]\s*)[A-Za-z0-9_\-./]{8,}"
+)
 
 BUILTIN_PATTERNS = {
     "email": EMAIL_PATTERN,

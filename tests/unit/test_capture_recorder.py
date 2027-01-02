@@ -324,6 +324,23 @@ class TestRedaction:
         result = apply_redaction(text, ["api_token"])
         assert "sk-abc123defghijklmnop" not in result
 
+    @pytest.mark.parametrize(
+        "text", ["task-management", "risk-assessment", "disk-utilization"]
+    )
+    def test_api_token_does_not_redact_words_containing_sk(self, text):
+        result = apply_redaction(text, ["api_token"])
+        assert result == text
+
+    def test_api_token_redacts_standalone_sk_key(self):
+        result = apply_redaction("key is sk-abc123defghijklmno", ["api_token"])
+        assert "sk-abc123defghijklmno" not in result
+        assert "[REDACTED]" in result
+
+    def test_api_token_redacts_prefixed_sk_key(self):
+        result = apply_redaction("key is my_sk-abc123defghijklmno", ["api_token"])
+        assert "sk-abc123defghijklmno" not in result
+        assert "[REDACTED]" in result
+
     def test_custom_regex_pattern(self):
         text = "SSN: 123-45-6789"
         result = apply_redaction(text, [r"\d{3}-\d{2}-\d{4}"])
