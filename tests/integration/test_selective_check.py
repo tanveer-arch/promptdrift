@@ -70,6 +70,53 @@ def _commit(git):
     return git("rev-parse", "HEAD")
 
 
+def test_selective_check_with_mixed_inline_and_file_prompts(git_repo):
+    root, git = git_repo
+    prompt_file = root / "prompts" / "a.txt"
+    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+    prompt_file.write_text("good", encoding="utf-8")
+
+    config_path = root / "promptdrift.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "version": 2,
+                "provider": {"type": "mock"},
+                "tests": [
+                    {
+                        "id": "file-case",
+                        "prompt": "prompts/a.txt",
+                        "assertions": [{"type": "exact_match", "value": "good"}],
+                    },
+                    {
+                        "id": "inline-case",
+                        "prompt_text": "inline hello",
+                        "assertions": [{"type": "contains", "value": "hello"}],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _invoke("baseline", config_path).exit_code == 0
+    base = _commit(git)
+
+    prompt_file.write_text("updated", encoding="utf-8")
+    _commit(git)
+
+    result = _invoke("check", config_path, "--base", base)
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1, result.output
+    data = json.loads(result.output)
+    assert [run["test_id"] for run in data["report"]["tests"]] == ["file-case"]
+    assert {
+        case["scenario_id"]: case["classification"] for case in data["impact"]["scenarios"]
+    } == {
+        "file-case": "REGRESSED",
+        "inline-case": "NOT_EVALUATED",
+    }
+
+
 def test_nested_config_collision_detects_regression(git_repo):
     root, git = git_repo
     config_path = root / "suite" / "promptdrift.yaml"
