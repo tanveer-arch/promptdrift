@@ -341,6 +341,19 @@ class TestRedaction:
         assert "sk-abc123defghijklmno" not in result
         assert "[REDACTED]" in result
 
+    @pytest.mark.parametrize(
+        "separator", ["=", ":", "%3D", "%3d", "%20", " "]
+    )
+    def test_api_token_redacts_after_encoded_and_plain_separators(self, separator):
+        result = apply_redaction(f"api_key{separator}abcdefgh123456", ["api_token"])
+        assert "abcdefgh123456" not in result
+        assert "[REDACTED]" in result
+
+    def test_api_token_redacts_after_literal_newline_text(self):
+        result = apply_redaction("api_key\\nabcdefgh123456", ["api_token"])
+        assert "abcdefgh123456" not in result
+        assert "[REDACTED]" in result
+
     def test_custom_regex_pattern(self):
         text = "SSN: 123-45-6789"
         result = apply_redaction(text, [r"\d{3}-\d{2}-\d{4}"])
