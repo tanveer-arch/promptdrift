@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from promptdrift.impact import ImpactRadiusReport
 from promptdrift.models import RegressionReport
 
@@ -10,6 +12,15 @@ MARKER = "<!-- promptdrift-report -->"
 
 def _flatten_newlines(value: str) -> str:
     return value.replace("\r\n", "<br>").replace("\r", "<br>").replace("\n", "<br>")
+
+
+def _inline_code(value: str) -> str:
+    text = _flatten_newlines(value)
+    runs = [len(m.group(0)) for m in re.finditer(r"`+", text)]
+    fence = "`" * (max(runs, default=0) + 1)
+    if text.startswith("`") or text.endswith("`"):
+        return f"{fence} {text} {fence}"
+    return f"{fence}{text}{fence}"
 
 
 def _escape_table_cell(value: str) -> str:
@@ -70,9 +81,7 @@ def github_impact_markdown(impact: ImpactRadiusReport) -> str:
     if regressions:
         reg_section.append("### Regressions")
         for s in regressions:
-            reg_section.append(
-                f"- `{_flatten_newlines(s.scenario_id)}` — {_flatten_newlines(s.details)}"
-            )
+            reg_section.append(f"- {_inline_code(s.scenario_id)} — {_flatten_newlines(s.details)}")
         reg_section.append("")
 
     changed_valid = [s for s in impact.scenarios if s.classification == "CHANGED_BUT_VALID"]

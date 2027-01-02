@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Collection
 from typing import Any, Literal
 
 from jsonschema.exceptions import SchemaError
@@ -105,11 +106,16 @@ class Assertion(BaseModel):
             and self.value is None
         ):
             raise ValueError(f"{self.type} assertions require a value")
+        if self.type == "not_contains" and (
+            isinstance(self.value, Collection) and not isinstance(self.value, str)
+        ):
+            raise ValueError("not_contains assertions require a scalar value, not a collection")
         if self.type in {"contains_all", "contains_any"} and (
             not isinstance(self.value, list)
+            or not self.value
             or not all(isinstance(item, str) for item in self.value)
         ):
-            raise ValueError(f"{self.type} assertions require a list of strings")
+            raise ValueError(f"{self.type} assertions require a non-empty list of strings")
         if self.type in {"starts_with", "ends_with"}:
             if isinstance(self.value, bool) or not isinstance(self.value, (str, int, float)):
                 raise ValueError(f"{self.type} assertions require a string or numeric value")

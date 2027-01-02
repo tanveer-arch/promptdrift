@@ -121,6 +121,38 @@ class TestNotContains:
     def test_empty_forbidden_string_always_fails(self):
         assert not evaluate_assertion(Assertion(type="not_contains", value=""), response()).passed
 
+    @pytest.mark.parametrize("value", ["goodbye", 42, 3.14, True])
+    def test_accepts_scalar_values(self, value):
+        assertion = Assertion(type="not_contains", value=value)
+        assert assertion.value == value
+
+    def test_numeric_scalar_is_evaluated_as_string(self):
+        assert not evaluate_assertion(
+            Assertion(type="not_contains", value=42), response("The answer is 42")
+        ).passed
+        assert evaluate_assertion(
+            Assertion(type="not_contains", value=42), response("The answer is 43")
+        ).passed
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            [],
+            ["hello"],
+            (),
+            ("hello",),
+            set(),
+            {"hello"},
+            frozenset({"hello"}),
+            {},
+            {"a": "b"},
+            b"hello",
+        ],
+    )
+    def test_rejects_collection_values(self, value):
+        with pytest.raises(ValidationError, match="require a scalar value, not a collection"):
+            Assertion(type="not_contains", value=value)
+
 
 # --- contains_all ---
 
@@ -140,17 +172,21 @@ class TestContainsAll:
         assert "'refund'" in result.reason
         assert "policy" not in result.reason
 
-    def test_empty_list_passes(self):
-        assert evaluate_assertion(Assertion(type="contains_all", value=[]), response()).passed
+    def test_rejects_empty_list(self):
+        with pytest.raises(ValidationError, match="require a non-empty list of strings"):
+            Assertion(type="contains_all", value=[])
 
     def test_is_case_sensitive(self):
         assert not evaluate_assertion(
             Assertion(type="contains_all", value=["hello", "WORLD"]), response()
         ).passed
 
-    @pytest.mark.parametrize("value", ["hello", 42, ["hello", 42], {"a": "b"}])
+    @pytest.mark.parametrize(
+        "value",
+        ["hello", 42, ["hello", 42], {"a": "b"}, ("hello",), {"hello"}],
+    )
     def test_rejects_value_that_is_not_a_list_of_strings(self, value):
-        with pytest.raises(ValidationError, match="require a list of strings"):
+        with pytest.raises(ValidationError, match="require a non-empty list of strings"):
             Assertion(type="contains_all", value=value)
 
     def test_requires_a_value(self):
@@ -176,12 +212,16 @@ class TestContainsAny:
         assert not result.passed
         assert result.reason == "None of the accepted texts appear in the output."
 
-    def test_empty_list_fails(self):
-        assert not evaluate_assertion(Assertion(type="contains_any", value=[]), response()).passed
+    def test_rejects_empty_list(self):
+        with pytest.raises(ValidationError, match="require a non-empty list of strings"):
+            Assertion(type="contains_any", value=[])
 
-    @pytest.mark.parametrize("value", ["hello", 42, ["hello", 42]])
+    @pytest.mark.parametrize(
+        "value",
+        ["hello", 42, ["hello", 42], {"a": "b"}, ("hello",), {"hello"}],
+    )
     def test_rejects_value_that_is_not_a_list_of_strings(self, value):
-        with pytest.raises(ValidationError, match="require a list of strings"):
+        with pytest.raises(ValidationError, match="require a non-empty list of strings"):
             Assertion(type="contains_any", value=value)
 
 

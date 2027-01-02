@@ -35,7 +35,7 @@ Passes if the expected string appears **anywhere** in the output.
 
 ### `not_contains`
 
-Passes if the forbidden string does **not** appear anywhere in the output.
+Passes if the forbidden value does **not** appear anywhere in the output. `value` must be a single scalar value (converted to a string before comparison); collections such as lists (including `[]`) and mappings are rejected during configuration validation.
 
 ```yaml
 - type: not_contains
@@ -67,7 +67,7 @@ Passes if **at least one** string in the list appears somewhere in the output.
 
 **Use case:** Accepting any of several synonyms without resorting to a regex alternation.
 
-Both take a list of strings as `value` and match case-sensitively, like `contains`. An empty list passes for `contains_all` and fails for `contains_any`.
+Both require a non-empty list of strings as `value` and match case-sensitively, like `contains`. Empty lists are rejected during configuration validation.
 
 ### `starts_with`
 
