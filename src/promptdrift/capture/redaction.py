@@ -1,7 +1,8 @@
 """Privacy redaction for captured interactions.
 
 Built-in patterns for email, phone, and API-token-like strings.
-Custom redaction callbacks supported.
+Custom redaction callbacks supported. Text fields and the string values
+inside captured template variables share the same rules.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import re
 import warnings
 from collections.abc import Callable
+from typing import Any
 
 # Built-in redaction patterns
 EMAIL_PATTERN = r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+"
@@ -69,3 +71,44 @@ def apply_redaction(
             )
 
     return result
+
+
+def _redact_nested(
+    value: Any,
+    patterns: list[str] | None,
+    callback: Callable[[str], str] | None,
+) -> Any:
+    if isinstance(value, str):
+        return apply_redaction(value, patterns, callback)
+    if isinstance(value, dict):
+        return {key: _redact_nested(item, patterns, callback) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_nested(item, patterns, callback) for item in value]
+    return value
+
+
+def redact_variables(
+    variables: dict[str, Any] | None,
+    patterns: list[str] | None = None,
+    callback: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
+    """Apply the redaction policy to string values inside template variables.
+
+    Captured template variables are persisted with the interaction and later
+    promoted into the committed scenario library, so they cross the same
+    privacy boundary as the recorded input and output.
+
+    Keys and non-string values are left untouched: template rendering and
+    value types must survive redaction, and identifiers are not free text.
+
+    Args:
+        variables: Captured template variables, possibly nested.
+        patterns: List of regex pattern strings, built-in names or raw regex.
+        callback: Optional custom redaction function applied after patterns.
+
+    Returns:
+        A new mapping with redacted string values.
+    """
+    if not variables:
+        return {}
+    return _redact_nested(variables, patterns, callback)

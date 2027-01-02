@@ -8,7 +8,7 @@ import pytest
 
 from promptdrift.capture.config import CaptureConfig
 from promptdrift.capture.recorder import CaptureRecorder
-from promptdrift.capture.redaction import RedactionWarning, apply_redaction
+from promptdrift.capture.redaction import RedactionWarning, apply_redaction, redact_variables
 from promptdrift.capture.sampling import should_sample
 from promptdrift.storage.sqlite import (
     count_interactions,
@@ -255,6 +255,104 @@ class TestCaptureRecorderRedaction:
         assert "SECRET" not in result.input
         assert "***" in result.input
 
+    def test_variables_are_redacted(self, tmp_path):
+        db = tmp_path / "test.db"
+        recorder = CaptureRecorder(
+            CaptureConfig(enabled=True, db_path=db, redact_patterns=["email"])
+        )
+        result = recorder.record(
+            prompt="p.txt",
+            input_text="hi",
+            output="ok",
+            model="m",
+            provider="mock",
+            variables={"customer_email": "jane.doe@example.com", "order_id": 42},
+        )
+        assert result is not None
+        assert "jane.doe@example.com" not in str(result.variables)
+        assert result.variables["customer_email"] == "[REDACTED]"
+        assert result.variables["order_id"] == 42
+
+        stored = get_interactions(path=db)[0]
+        assert "jane.doe@example.com" not in str(stored.variables)
+
+    def test_nested_variables_are_redacted(self, tmp_path):
+        db = tmp_path / "test.db"
+        recorder = CaptureRecorder(
+            CaptureConfig(enabled=True, db_path=db, redact_patterns=["email"])
+        )
+        result = recorder.record(
+            prompt="p.txt",
+            input_text="hi",
+            output="ok",
+            model="m",
+            provider="mock",
+            variables={
+                "contact": {"email": "nested@example.com"},
+                "history": ["asked at first@example.com", 7, True],
+            },
+        )
+        assert result is not None
+        assert result.variables["contact"]["email"] == "[REDACTED]"
+        assert result.variables["history"][0] == "asked at [REDACTED]"
+        assert result.variables["history"][1] == 7
+        assert result.variables["history"][2] is True
+
+    def test_variables_use_redaction_callback(self, tmp_path):
+        db = tmp_path / "test.db"
+
+        def custom_redact(value: str) -> str:
+            return value.replace("SECRET", "***")
+
+        recorder = CaptureRecorder(
+            CaptureConfig(enabled=True, db_path=db, redact_callback=custom_redact)
+        )
+        result = recorder.record(
+            prompt="p.txt",
+            input_text="hi",
+            output="ok",
+            model="m",
+            provider="mock",
+            variables={"note": "my SECRET code"},
+        )
+        assert result is not None
+        assert result.variables["note"] == "my *** code"
+
+    def test_variables_unchanged_without_patterns(self, tmp_path):
+        db = tmp_path / "test.db"
+        recorder = CaptureRecorder(CaptureConfig(enabled=True, db_path=db))
+        result = recorder.record(
+            prompt="p.txt",
+            input_text="hi",
+            output="ok",
+            model="m",
+            provider="mock",
+            variables={"question": "is this kept as typed?"},
+        )
+        assert result is not None
+        assert result.variables == {"question": "is this kept as typed?"}
+
+    def test_learned_scenario_library_contains_no_redacted_values(self, tmp_path):
+        from promptdrift.engine.discovery import discover_scenarios
+        from promptdrift.storage.scenarios import add_or_update_scenarios
+
+        db = tmp_path / "test.db"
+        library_path = tmp_path / ".promptdrift" / "scenarios.json"
+        recorder = CaptureRecorder(
+            CaptureConfig(enabled=True, db_path=db, redact_patterns=["email"])
+        )
+        recorder.record(
+            prompt="prompts/support.txt",
+            input_text="hi",
+            output="ok",
+            model="m",
+            provider="mock",
+            variables={"customer_email": "jane.doe@example.com"},
+        )
+        scenarios = discover_scenarios(get_interactions(path=db))
+        add_or_update_scenarios(scenarios, library_path)
+        assert "jane.doe@example.com" not in library_path.read_text(encoding="utf-8")
+
     def test_system_prompt_also_redacted(self, tmp_path):
         db = tmp_path / "test.db"
         recorder = CaptureRecorder(
@@ -377,6 +475,24 @@ class TestRedaction:
 
     def test_none_patterns(self):
         assert apply_redaction("hello", None) == "hello"
+
+    def test_redact_variables_handles_empty_and_missing_input(self):
+        assert redact_variables(None, ["email"]) == {}
+        assert redact_variables({}, ["email"]) == {}
+
+    def test_redact_variables_leaves_keys_and_scalars(self):
+        variables = {"contact_email": "a@b.com", "count": 3, "flag": False, "none": None}
+        redacted = redact_variables(variables, ["email"])
+        assert redacted["contact_email"] == "[REDACTED]"
+        assert redacted["count"] == 3
+        assert redacted["flag"] is False
+        assert redacted["none"] is None
+
+    def test_redact_variables_returns_new_mapping(self):
+        variables = {"note": "plain"}
+        redacted = redact_variables(variables, ["email"])
+        assert redacted == variables
+        assert redacted is not variables
 
 
 class TestSqliteHelpers:
